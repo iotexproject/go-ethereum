@@ -308,6 +308,9 @@ func gasCreate2(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memoryS
 	if err != nil {
 		return GasCosts{}, err
 	}
+	if !evm.chainConfig.IsBering(evm.Context.BlockNumber) {
+		return GasCosts{ExecutionGas: gas}, nil
+	}
 	wordGas, overflow := stack.back(2).Uint64WithOverflow()
 	if overflow {
 		return GasCosts{}, ErrGasUintOverflow
