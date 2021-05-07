@@ -595,7 +595,7 @@ func (evm *EVM) create(caller common.Address, code []byte, gas GasBudget, value 
 	// - the nonce is non-zero
 	// - the code is non-empty
 	contractHash := evm.StateDB.GetCodeHash(address)
-	if evm.StateDB.GetNonce(address) != 0 ||
+	if evm.StateDB.GetNonce(address) != evm.StateDB.InitNonce() ||
 		(contractHash != (common.Hash{}) && contractHash != types.EmptyCodeHash) { // non-empty code
 		halt := gas.ExitHalt()
 		if evm.Config.Tracer.HasGasHook() {

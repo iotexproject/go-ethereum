@@ -335,6 +335,11 @@ func (s *StateDB) Touch(addr common.Address) {
 	s.getStateObject(addr)
 }
 
+// InitNonce returns the initial nonce
+func (s *StateDB) InitNonce() uint64 {
+	return 0
+}
+
 // GetBalance retrieves the balance from the given address or 0 if object not found
 func (s *StateDB) GetBalance(addr common.Address) *uint256.Int {
 	stateObject := s.getStateObject(addr)

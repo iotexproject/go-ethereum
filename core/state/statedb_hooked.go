@@ -293,3 +293,8 @@ func (s *hookedStateDB) Finalise(rules params.Rules) *bal.ConstructionBlockAcces
 func (s *hookedStateDB) SetTxContext(thash common.Hash, ti int, blockAccessIndex uint32) {
 	s.inner.SetTxContext(thash, ti, blockAccessIndex)
 }
+
+// InitNonce returns the initial nonce
+func (s *hookedStateDB) InitNonce() uint64 {
+	return 0
+}
