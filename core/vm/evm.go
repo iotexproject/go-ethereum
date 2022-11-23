@@ -78,6 +78,8 @@ type TxContext struct {
 	Origin     common.Address // Provides information for ORIGIN
 	GasPrice   *uint256.Int   // Provides information for GASPRICE (and is used to zero the basefee if NoBaseFee is set)
 	BlobHashes []common.Hash  // Provides information for BLOBHASH
+
+	DeltaRefundByDynamicGas int64 // difference of refund due to dynamicGas
 }
 
 // EVM is the Ethereum Virtual Machine base object and provides
