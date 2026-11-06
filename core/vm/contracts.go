@@ -107,7 +107,7 @@ var PrecompiledContractsBerlin = PrecompiledContracts{
 	common.BytesToAddress([]byte{0x7}):    &bn256ScalarMulIstanbul{},
 	common.BytesToAddress([]byte{0x8}):    &bn256PairingIstanbul{},
 	common.BytesToAddress([]byte{0x9}):    &blake2F{},
-	common.BytesToAddress([]byte{128, 1}): &secp256r1Precompile{},
+	common.BytesToAddress([]byte{128, 1}): &iotexSecp256r1{},
 }
 
 // PrecompiledContractsCancun contains the default set of pre-compiled Ethereum
@@ -123,7 +123,7 @@ var PrecompiledContractsCancun = PrecompiledContracts{
 	common.BytesToAddress([]byte{0x8}):    &bn256PairingIstanbul{},
 	common.BytesToAddress([]byte{0x9}):    &blake2F{},
 	common.BytesToAddress([]byte{0xa}):    &kzgPointEvaluation{},
-	common.BytesToAddress([]byte{128, 1}): &secp256r1Precompile{},
+	common.BytesToAddress([]byte{128, 1}): &iotexSecp256r1{},
 	common.BytesToAddress([]byte{128, 2}): &scryptHash{},
 }
 
@@ -148,7 +148,7 @@ var PrecompiledContractsPrague = PrecompiledContracts{
 	common.BytesToAddress([]byte{0x10}): &bls12381MapG1{},
 	common.BytesToAddress([]byte{0x11}): &bls12381MapG2{},
 
-	common.BytesToAddress([]byte{128, 1}): &secp256r1Precompile{},
+	common.BytesToAddress([]byte{128, 1}): &iotexSecp256r1{},
 	common.BytesToAddress([]byte{128, 2}): &scryptHash{},
 }
 
@@ -176,6 +176,9 @@ var PrecompiledContractsOsaka = PrecompiledContracts{
 	common.BytesToAddress([]byte{0x11}): &bls12381MapG2{},
 
 	common.BytesToAddress([]byte{0x1, 0x00}): &p256Verify{},
+
+	common.BytesToAddress([]byte{128, 1}): &iotexSecp256r1{},
+	common.BytesToAddress([]byte{128, 2}): &scryptHash{},
 }
 
 // PrecompiledContractsP256Verify contains the precompiled Ethereum
@@ -1726,14 +1729,14 @@ var (
 	errSecp256r1InvalidCurvePoint  = errors.New("invalid curve point")
 )
 
-// secp256r1Precompile implements IoTeX's secp256r1 signature verification at 0x8001
-type secp256r1Precompile struct{}
+// iotexSecp256r1 implements IoTeX's secp256r1 signature verification at 0x8001
+type iotexSecp256r1 struct{}
 
-func (s *secp256r1Precompile) RequiredGas(input []byte) uint64 {
+func (s *iotexSecp256r1) RequiredGas(input []byte) uint64 {
 	return params.EcrecoverGas
 }
 
-func (sec *secp256r1Precompile) Run(input []byte) ([]byte, error) {
+func (sec *iotexSecp256r1) Run(input []byte) ([]byte, error) {
 	if len(input) <= 96 {
 		return nil, errSecp256r1InvalidInputLength
 	}
@@ -1751,7 +1754,7 @@ func (sec *secp256r1Precompile) Run(input []byte) ([]byte, error) {
 	return []byte{0}, nil
 }
 
-func (s *secp256r1Precompile) Name() string {
+func (s *iotexSecp256r1) Name() string {
 	return "SECP256R1"
 }
 

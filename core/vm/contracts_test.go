@@ -74,7 +74,7 @@ var allPrecompiles = map[common.Address]PrecompiledContract{
 	common.BytesToAddress([]byte{0x0f, 0x10}): &bls12381MapG2{},
 
 	common.BytesToAddress([]byte{0x0b}):   &p256Verify{},
-	common.BytesToAddress([]byte{128, 1}): &secp256r1Precompile{},
+	common.BytesToAddress([]byte{128, 1}): &iotexSecp256r1{},
 	common.BytesToAddress([]byte{128, 2}): &scryptHash{},
 }
 
