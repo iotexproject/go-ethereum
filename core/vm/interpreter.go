@@ -127,10 +127,15 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 		mem.Free()
 	}()
 
-	// The generated fast path resolves its fork gates at generate time, so it
-	// cannot see table changes made by ExtraEips. Those configs run the table
-	// loop, as do tracing and the differential test via forceTableLoop.
-	if evm.forceTableLoop || len(evm.Config.ExtraEips) > 0 || evm.Config.Tracer != nil {
+	// The generated fast path resolves its fork gates at generate time assuming
+	// Ethereum's monotonic fork order (e.g. Constantinople implies Byzantium).
+	// It cannot see table changes made by ExtraEips or non-monotonic fork
+	// schedules such as IoTeX pre-Greenland (Constantinople active while
+	// Byzantium is not, where constantinopleInstructionSet enables Byzantium
+	// opcodes like RETURNDATASIZE). Those configs run the table loop, as do
+	// tracing and the differential test via forceTableLoop.
+	if evm.forceTableLoop || len(evm.Config.ExtraEips) > 0 || evm.Config.Tracer != nil ||
+		(evm.chainRules.IsConstantinople && !evm.chainRules.IsByzantium) {
 		return evm.execTraced(scope)
 	}
 	return evm.execUntraced(scope)

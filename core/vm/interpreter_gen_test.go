@@ -81,6 +81,15 @@ var diffForks = func() []struct {
 	amsTime := uint64(0)
 	ams.AmsterdamTime = &amsTime
 
+	// iotexPreGreenland: IoTeX's historical non-monotonic fork schedule before
+	// Greenland (Constantinople active at height 0 while Byzantium is nil),
+	// ensuring Run matches the constantinopleInstructionSet table loop on
+	// opcodes like RETURNDATASIZE.
+	iotexPreGreenland := &params.ChainConfig{
+		ChainID:             big.NewInt(1),
+		ConstantinopleBlock: big.NewInt(0),
+	}
+
 	return []struct {
 		name   string
 		cfg    *params.ChainConfig
@@ -88,6 +97,7 @@ var diffForks = func() []struct {
 	}{
 		{"Frontier", params.NonActivatedConfig, false},
 		{"Byzantium", &preCon, false},
+		{"IoTeXPreGreenland", iotexPreGreenland, false},
 		{"London", params.TestChainConfig, false},
 		{"Merged", params.MergedTestChainConfig, true},
 		{"Amsterdam", &ams, true},
