@@ -67,6 +67,7 @@ var (
 	pragueInstructionSet           = newPragueInstructionSet()
 	osakaInstructionSet            = newOsakaInstructionSet()
 	amsterdamInstructionSet        = newAmsterdamInstructionSet()
+	bogotaPragueInstructionSet     = newBogotaPragueInstructionSet()
 	bogotaInstructionSet           = newBogotaInstructionSet()
 )
 
@@ -91,8 +92,20 @@ func validate(jt JumpTable) JumpTable {
 	return jt
 }
 
+// newBogotaPragueInstructionSet enables Hegota PQ account opcodes (EIP-7851,
+// EIP-8141) on top of Prague with single-dimension gas (no EIP-8037/8038).
+// Used by IoTeX Atlantic where Prague + Bogota is active without Osaka/Amsterdam.
+func newBogotaPragueInstructionSet() JumpTable {
+	instructionSet := newPragueInstructionSet()
+	enable7851(&instructionSet) // EIP-7851 (SETSELFDELEGATE)
+	enable8141(&instructionSet) // EIP-8141 (Frame transaction opcodes)
+	return validate(instructionSet)
+}
+
 func newBogotaInstructionSet() JumpTable {
 	instructionSet := newAmsterdamInstructionSet()
+	enable7851(&instructionSet) // EIP-7851 (SETSELFDELEGATE)
+	enable8141(&instructionSet) // EIP-8141 (Frame transaction opcodes)
 	return validate(instructionSet)
 }
 

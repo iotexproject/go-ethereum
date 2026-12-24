@@ -30,6 +30,10 @@ import (
 
 var ErrInvalidChainId = errors.New("invalid chain id for signer")
 
+// ErrFrameTxNoOuterSender is returned when types.Sender is called on an
+// EIP-8141 Type 0x06 frame transaction, which has no outer ECDSA signature.
+var ErrFrameTxNoOuterSender = errors.New("frame transaction has no outer ECDSA sender")
+
 // sigCache is used to cache the derived sender and contains
 // the signer used to derive it.
 type sigCache struct {
@@ -41,6 +45,8 @@ type sigCache struct {
 func MakeSigner(config *params.ChainConfig, blockNumber *big.Int, blockTime uint64) Signer {
 	var signer Signer
 	switch {
+	case config.IsBogota(blockNumber, blockTime):
+		signer = NewBogotaSigner(config.ChainID)
 	case config.IsPrague(blockNumber, blockTime):
 		signer = NewPragueSigner(config.ChainID)
 	case config.IsCancun(blockNumber, blockTime):
@@ -70,6 +76,8 @@ func LatestSigner(config *params.ChainConfig) Signer {
 	var signer Signer
 	if config.ChainID != nil {
 		switch {
+		case config.BogotaTime != nil:
+			signer = NewBogotaSigner(config.ChainID)
 		case config.PragueTime != nil:
 			signer = NewPragueSigner(config.ChainID)
 		case config.CancunTime != nil:
@@ -99,7 +107,7 @@ func LatestSigner(config *params.ChainConfig) Signer {
 func LatestSignerForChainID(chainID *big.Int) Signer {
 	var signer Signer
 	if chainID != nil {
-		signer = NewPragueSigner(chainID)
+		signer = NewBogotaSigner(chainID)
 	} else {
 		signer = HomesteadSigner{}
 	}
@@ -231,6 +239,9 @@ func newModernSigner(chainID *big.Int, fork forks.Fork) Signer {
 	if fork >= forks.Prague {
 		s.txtypes.set(SetCodeTxType)
 	}
+	if fork >= forks.Bogota {
+		s.txtypes.set(FrameTxType)
+	}
 	return s
 }
 
@@ -262,6 +273,9 @@ func (s *modernSigner) Sender(tx *Transaction) (common.Address, error) {
 	if tx.ChainId().Cmp(s.chainID) != 0 {
 		return common.Address{}, errInvalidChainID(tx.ChainId(), s.chainID)
 	}
+	if tt == FrameTxType {
+		return common.Address{}, ErrFrameTxNoOuterSender
+	}
 	// 'modern' txs are defined to use 0 and 1 as their recovery
 	// id, add 27 to become equivalent to unprotected Homestead signatures.
 	V, R, S := tx.RawSignatureValues()
@@ -277,6 +291,9 @@ func (s *modernSigner) SignatureValues(tx *Transaction, sig []byte) (R, S, V *bi
 	if tt == LegacyTxType {
 		return s.legacy.SignatureValues(tx, sig)
 	}
+	if tt == FrameTxType {
+		return nil, nil, nil, ErrTxTypeNotSupported
+	}
 	// Check that chain ID of tx matches the signer. We also accept ID zero here,
 	// because it indicates that the chain ID was not specified in the tx.
 	if tx.inner.chainID().Sign() != 0 && tx.inner.chainID().Cmp(s.chainID) != 0 {
@@ -288,6 +305,12 @@ func (s *modernSigner) SignatureValues(tx *Transaction, sig []byte) (R, S, V *bi
 	}
 	V = big.NewInt(int64(sig[64]))
 	return R, S, V, nil
+}
+
+// NewBogotaSigner returns a signer that accepts EIP-8141 frame transactions in
+// addition to all Prague transaction types.
+func NewBogotaSigner(chainId *big.Int) Signer {
+	return newModernSigner(chainId, forks.Bogota)
 }
 
 // NewPragueSigner returns a signer that accepts

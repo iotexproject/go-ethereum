@@ -17,10 +17,12 @@
 package vm
 
 import (
+	"bytes"
 	"fmt"
 	"sort"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
 )
 
@@ -405,4 +407,150 @@ func enable8037And8038(jt *JumpTable) {
 
 	// SELFDESTRUCT
 	jt[SELFDESTRUCT].dynamicGas = gasSelfdestruct8037And8038
+}
+
+// validateSelfDelegateTarget runs all in-protocol EIP-7851 / IoTeX target checks
+// and, if installed, calls evm.Context.CanSetDelegation ONCE.
+func validateSelfDelegateTarget(evm *EVM, readOnly bool, addr, target common.Address) (code []byte, err error) {
+	if readOnly {
+		return nil, ErrWriteProtection
+	}
+	code = evm.StateDB.GetCode(addr)
+	if _, ok := types.ParseDelegationForFork(code, evm.chainRules.IsBogota); !ok {
+		return nil, ErrSelfDelegateNoDelegation
+	}
+	if target == (common.Address{}) {
+		return nil, ErrSelfDelegateZeroTarget
+	}
+	if target == addr {
+		return nil, ErrSelfDelegateInvalidTarget
+	}
+	if _, isPre := evm.precompile(target); isPre {
+		return nil, ErrSelfDelegateInvalidTarget
+	}
+	if evm.IsProtocolVerifier(target) {
+		return nil, ErrSelfDelegateInvalidTarget
+	}
+	if evm.StateDB.GetCodeSize(target) == 0 {
+		return nil, ErrSelfDelegateInvalidTarget
+	}
+	if evm.Context.CanSetDelegation != nil {
+		isFirstLock := !types.IsEIP7851Delegation(code)
+		if err := evm.Context.CanSetDelegation(evm.StateDB, addr, target, isFirstLock); err != nil {
+			return nil, err
+		}
+	}
+	return code, nil
+}
+
+// gasSetSelfDelegate charges metered execution gas for SETSELFDELEGATE without
+// invoking the host CanSetDelegation hook (which runs exactly once in opSetSelfDelegate).
+func gasSetSelfDelegate(evm *EVM, contract *Contract, stack *Stack, _ *Memory, _ uint64) (GasCosts, error) {
+	if evm.readOnly {
+		return GasCosts{}, nil
+	}
+	var (
+		addr   = contract.Address()
+		target = common.Address(stack.peek().Bytes20())
+		gas    uint64
+	)
+	// Charge EIP-2929 account access cost for inspecting target's code.
+	if !evm.StateDB.AddressInAccessList(target) {
+		evm.StateDB.AddAddressToAccessList(target)
+		gas += params.ColdAccountAccessCostEIP2929 - params.WarmStorageReadCostEIP2929
+	}
+	code := evm.StateDB.GetCode(addr)
+	if _, ok := types.ParseDelegationForFork(code, evm.chainRules.IsBogota); !ok {
+		return GasCosts{ExecutionGas: gas}, nil
+	}
+	if target == (common.Address{}) || target == addr || evm.IsProtocolVerifier(target) {
+		return GasCosts{ExecutionGas: gas}, nil
+	}
+	if _, isPre := evm.precompile(target); isPre {
+		return GasCosts{ExecutionGas: gas}, nil
+	}
+	if pds, ok := evm.StateDB.(PendingDelegationStateDB); ok {
+		if pending := pds.GetPendingDelegation(addr); pending != (common.Address{}) {
+			if pending == target {
+				return GasCosts{ExecutionGas: gas}, nil
+			}
+			return GasCosts{ExecutionGas: gas + params.SetSelfDelegateWriteGas}, nil
+		}
+	}
+	if bytes.Equal(code, types.AddressToEIP7851Delegation(target)) {
+		return GasCosts{ExecutionGas: gas}, nil
+	}
+	return GasCosts{ExecutionGas: gas + params.SetSelfDelegateWriteGas}, nil
+}
+
+func opSetSelfDelegate(_ *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	addr := scope.Contract.Address()
+	target := common.Address(scope.Stack.peek().Bytes20())
+	if _, err := validateSelfDelegateTarget(evm, evm.readOnly, addr, target); err != nil {
+		return nil, err
+	}
+	pds, ok := evm.StateDB.(PendingDelegationStateDB)
+	if !ok {
+		return nil, ErrExecutionReverted
+	}
+	scope.Stack.pop()
+	pds.SetPendingDelegation(addr, target)
+	return nil, errStopToken
+}
+
+// enable7851 enables the SETSELFDELEGATE (0xa7) opcode per EIP-7851
+// (pinned commit 2a8d5a46622e01fe04eb602965c33fdd1cc6d57f).
+func enable7851(jt *JumpTable) {
+	jt[SETSELFDELEGATE] = &operation{
+		execute:     opSetSelfDelegate,
+		constantGas: params.WarmAccountAccessBogota,
+		dynamicGas:  gasSetSelfDelegate,
+		minStack:    minStack(1, 0),
+		maxStack:    maxStack(1, 0),
+	}
+}
+
+// enable8141 enables the EIP-8141 frame transaction instructions
+// (pinned commit 2a8d5a46622e01fe04eb602965c33fdd1cc6d57f).
+func enable8141(jt *JumpTable) {
+	jt[APPROVE] = &operation{
+		execute:     opApprove,
+		constantGas: 0,
+		dynamicGas:  gasReturn,
+		minStack:    minStack(3, 0),
+		maxStack:    maxStack(3, 0),
+		memorySize:  memoryReturn,
+	}
+	jt[TXPARAM] = &operation{
+		execute:     opTxParam,
+		constantGas: GasQuickStep,
+		minStack:    minStack(1, 1),
+		maxStack:    maxStack(1, 1),
+	}
+	jt[FRAMEDATALOAD] = &operation{
+		execute:     opFrameDataLoad,
+		constantGas: GasFastestStep,
+		minStack:    minStack(2, 1),
+		maxStack:    maxStack(2, 1),
+	}
+	jt[FRAMEDATACOPY] = &operation{
+		execute:     opFrameDataCopy,
+		constantGas: GasFastestStep,
+		dynamicGas:  gasCallDataCopy,
+		minStack:    minStack(4, 0),
+		maxStack:    maxStack(4, 0),
+		memorySize:  memoryCallDataCopy,
+	}
+	jt[FRAMEPARAM] = &operation{
+		execute:     opFrameParam,
+		constantGas: GasQuickStep,
+		minStack:    minStack(2, 1),
+		maxStack:    maxStack(2, 1),
+	}
+	jt[HASCLAIM] = &operation{
+		execute:     opHasClaim,
+		constantGas: GasFastestStep,
+		minStack:    minStack(3, 1),
+		maxStack:    maxStack(3, 1),
+	}
 }
