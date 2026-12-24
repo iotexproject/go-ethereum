@@ -130,6 +130,7 @@ type callTracer struct {
 	config      callTracerConfig
 	gasLimit    uint64
 	isAmsterdam bool // whether frames carry an EIP-8037 state gas reservoir
+	isFrameTx   bool // EIP-8141 multi-frame tx nests each frame under a synthetic root
 	depth       int
 	interrupt   atomic.Bool           // Atomic flag to signal execution interruption
 	reason      atomic.Pointer[error] // Reason for the interruption, populated by Stop
@@ -172,6 +173,9 @@ func newCallTracerObject(ctx *tracers.Context, cfg json.RawMessage) (*callTracer
 
 // OnEnter is called when EVM enters a new scope (via call, create or selfdestruct).
 func (t *callTracer) OnEnter(depth int, typ byte, from common.Address, to common.Address, input []byte, gas tracing.Gas, value *big.Int) {
+	if t.isFrameTx {
+		depth++
+	}
 	t.depth = depth
 	if t.config.OnlyTopCall && depth > 0 {
 		return
@@ -203,6 +207,9 @@ func (t *callTracer) OnEnter(depth int, typ byte, from common.Address, to common
 // OnExit is called when EVM exits a scope, even if the scope didn't
 // execute any code.
 func (t *callTracer) OnExit(depth int, output []byte, gasLeft tracing.Gas, err error, reverted bool) {
+	if t.isFrameTx {
+		depth++
+	}
 	if depth == 0 {
 		t.captureEnd(output, err, reverted)
 		return
@@ -247,6 +254,14 @@ func (t *callTracer) captureEnd(output []byte, err error, reverted bool) {
 func (t *callTracer) OnTxStart(env *tracing.VMContext, tx *types.Transaction, from common.Address) {
 	t.gasLimit = tx.Gas()
 	t.isAmsterdam = env.Rules.IsAmsterdam
+	if tx.Type() == types.FrameTxType {
+		t.isFrameTx = true
+		t.callstack = append(t.callstack, callFrame{
+			Type: vm.CALL,
+			From: from,
+			Gas:  t.gasLimit,
+		})
+	}
 }
 
 func (t *callTracer) OnTxEnd(receipt *types.Receipt, usage *tracing.TxGasUsage, err error) {
