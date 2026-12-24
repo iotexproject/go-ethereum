@@ -38,6 +38,10 @@ var (
 	ErrGasUintOverflow          = errors.New("gas uint64 overflow")
 	ErrInvalidCode              = errors.New("invalid code: must not begin with 0xef")
 	ErrNonceUintOverflow        = errors.New("nonce uint64 overflow")
+	ErrInvalidInPureContext      = errors.New("instruction invalid in pure context")
+	ErrSelfDelegateNoDelegation  = errors.New("SETSELFDELEGATE requires delegated account")
+	ErrSelfDelegateZeroTarget    = errors.New("SETSELFDELEGATE target cannot be zero")
+	ErrSelfDelegateInvalidTarget = errors.New("SETSELFDELEGATE target must be deployed contract code and not self, precompile, or protocol verifier")
 
 	// errStopToken is an internal token indicating interpreter loop termination,
 	// never returned to outside callers.

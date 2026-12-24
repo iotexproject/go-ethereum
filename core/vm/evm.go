@@ -56,6 +56,13 @@ type BlockContext struct {
 	Transfer TransferFunc
 	// GetHash returns the hash corresponding to n
 	GetHash GetHashFunc
+	// CanSetDelegation, when non-nil, validates whether sender is allowed to
+	// install or update an EIP-7851 permanent delegation to target.
+	// Called ONCE per SETSELFDELEGATE after charging metered target-access gas
+	// and after in-protocol checks (non-zero, non-self, non-precompile,
+	// non-protocol-verifier, non-empty deployed code).
+	// isFirstLock is true when sender does not yet have a 0xef0101 delegation.
+	CanSetDelegation func(db StateDB, sender, target common.Address, isFirstLock bool) error
 
 	// Block information
 	Coinbase    common.Address // Provides information for COINBASE
@@ -75,9 +82,10 @@ type BlockContext struct {
 // All fields can change between transactions.
 type TxContext struct {
 	// Message information
-	Origin     common.Address // Provides information for ORIGIN
-	GasPrice   *uint256.Int   // Provides information for GASPRICE (and is used to zero the basefee if NoBaseFee is set)
-	BlobHashes []common.Hash  // Provides information for BLOBHASH
+	Origin       common.Address // Provides information for ORIGIN
+	GasPrice     *uint256.Int   // Provides information for GASPRICE (and is used to zero the basefee if NoBaseFee is set)
+	BlobHashes   []common.Hash  // Provides information for BLOBHASH
+	FrameContext *FrameContext  // EIP-8141 transaction-scoped frame context
 
 	DeltaRefundByDynamicGas int64 // difference of refund due to dynamicGas
 }
@@ -100,7 +108,8 @@ type EVM struct {
 	StateDB StateDB
 
 	// table holds the opcode specific handlers
-	table *JumpTable
+	table     *JumpTable
+	pureTable *JumpTable
 
 	// depth is the current call stack
 	depth int
@@ -159,8 +168,10 @@ func NewEVM(blockCtx BlockContext, statedb StateDB, chainConfig *params.ChainCon
 	evm.precompiles = *activePrecompiledContracts(evm.chainRules)
 
 	switch {
-	case evm.chainRules.IsBogota:
+	case evm.chainRules.IsBogota && evm.chainRules.IsAmsterdam:
 		evm.table = &bogotaInstructionSet
+	case evm.chainRules.IsBogota:
+		evm.table = &bogotaPragueInstructionSet
 	case evm.chainRules.IsAmsterdam:
 		evm.table = &amsterdamInstructionSet
 	case evm.chainRules.IsOsaka:
@@ -294,6 +305,7 @@ func (evm *EVM) Call(caller common.Address, addr common.Address, input []byte, g
 		return nil, gas, ErrInsufficientBalance
 	}
 	snapshot := evm.StateDB.Snapshot()
+	approvals := evm.TxContext.FrameContext.Snapshot()
 	p, isPrecompile := evm.precompile(addr)
 	if !evm.StateDB.Exist(addr) {
 		if !isPrecompile && evm.chainRules.IsEIP158 && value.IsZero() {
@@ -305,7 +317,9 @@ func (evm *EVM) Call(caller common.Address, addr common.Address, input []byte, g
 	// Perform the value transfer only in non-syscall mode.
 	// Calling this is required even for zero-value transfers,
 	// to ensure the state clearing mechanism is applied.
-	if !syscall {
+	// For top-level EIP-8141 frames with zero value, skip creating an empty
+	// transfer record.
+	if !syscall && (evm.TxContext.FrameContext == nil || evm.depth > 0 || !value.IsZero()) {
 		evm.Context.Transfer(evm.StateDB, caller, addr, value, &evm.chainRules)
 	}
 
@@ -330,6 +344,7 @@ func (evm *EVM) Call(caller common.Address, addr common.Address, input []byte, g
 	exitGas := gas.Exit(err)
 	if err != nil {
 		evm.StateDB.RevertToSnapshot(snapshot)
+		evm.TxContext.FrameContext.RestoreSnapshot(approvals)
 		evm.traceFrameExit(gas, exitGas, err)
 	}
 	return ret, exitGas, err
@@ -359,6 +374,7 @@ func (evm *EVM) CallCode(caller common.Address, addr common.Address, input []byt
 		return nil, gas, ErrInsufficientBalance
 	}
 	snapshot := evm.StateDB.Snapshot()
+	approvals := evm.TxContext.FrameContext.Snapshot()
 
 	// It is allowed to call precompiles, even via delegatecall
 	if p, isPrecompile := evm.precompile(addr); isPrecompile {
@@ -376,6 +392,7 @@ func (evm *EVM) CallCode(caller common.Address, addr common.Address, input []byt
 	exitGas := gas.Exit(err)
 	if err != nil {
 		evm.StateDB.RevertToSnapshot(snapshot)
+		evm.TxContext.FrameContext.RestoreSnapshot(approvals)
 		evm.traceFrameExit(gas, exitGas, err)
 	}
 	return ret, exitGas, err
@@ -400,6 +417,7 @@ func (evm *EVM) DelegateCall(originCaller common.Address, caller common.Address,
 		return nil, gas, ErrDepth
 	}
 	snapshot := evm.StateDB.Snapshot()
+	approvals := evm.TxContext.FrameContext.Snapshot()
 
 	// It is allowed to call precompiles, even via delegatecall
 	if p, isPrecompile := evm.precompile(addr); isPrecompile {
@@ -415,6 +433,7 @@ func (evm *EVM) DelegateCall(originCaller common.Address, caller common.Address,
 	exitGas := gas.Exit(err)
 	if err != nil {
 		evm.StateDB.RevertToSnapshot(snapshot)
+		evm.TxContext.FrameContext.RestoreSnapshot(approvals)
 		evm.traceFrameExit(gas, exitGas, err)
 	}
 	return ret, exitGas, err
@@ -442,6 +461,7 @@ func (evm *EVM) StaticCall(caller common.Address, addr common.Address, input []b
 	// then certain tests start failing; stRevertTest/RevertPrecompiledTouchExactOOG.json.
 	// We could change this, but for now it's left for legacy reasons
 	snapshot := evm.StateDB.Snapshot()
+	approvals := evm.TxContext.FrameContext.Snapshot()
 
 	// We do an AddBalance of zero here, just in order to trigger a touch.
 	// This doesn't matter on Mainnet, where all empties are gone at the time of Byzantium,
@@ -462,6 +482,7 @@ func (evm *EVM) StaticCall(caller common.Address, addr common.Address, input []b
 	exitGas := gas.Exit(err)
 	if err != nil {
 		evm.StateDB.RevertToSnapshot(snapshot)
+		evm.TxContext.FrameContext.RestoreSnapshot(approvals)
 		evm.traceFrameExit(gas, exitGas, err)
 	}
 	return ret, exitGas, err
@@ -611,6 +632,7 @@ func (evm *EVM) create(caller common.Address, code []byte, gas GasBudget, value 
 	// It might be possible the contract code is deployed to a pre-existent
 	// account with non-zero balance.
 	snapshot := evm.StateDB.Snapshot()
+	approvals := evm.TxContext.FrameContext.Snapshot()
 	if !evm.StateDB.Exist(address) {
 		evm.StateDB.CreateAccount(address)
 	}
@@ -640,6 +662,7 @@ func (evm *EVM) create(caller common.Address, code []byte, gas GasBudget, value 
 	// state and gas is preserved (i.e., treated as success).
 	if err != nil && (evm.chainRules.IsHomestead || err != ErrCodeStoreOutOfGas) {
 		evm.StateDB.RevertToSnapshot(snapshot)
+		evm.TxContext.FrameContext.RestoreSnapshot(approvals)
 
 		exit := contract.Gas.Exit(err)
 		evm.traceFrameExit(contract.Gas, exit, err)
@@ -718,7 +741,7 @@ func (evm *EVM) resolveCode(addr common.Address) []byte {
 	if !evm.chainRules.IsPrague {
 		return code
 	}
-	if target, ok := types.ParseDelegation(code); ok {
+	if target, ok := types.ParseDelegationForFork(code, evm.chainRules.IsBogota); ok && !evm.IsProtocolVerifier(addr) {
 		// Note we only follow one level of delegation.
 		return evm.StateDB.GetCode(target)
 	}
@@ -732,7 +755,7 @@ func (evm *EVM) resolveCode(addr common.Address) []byte {
 func (evm *EVM) resolveCodeHash(addr common.Address) common.Hash {
 	if evm.chainRules.IsPrague {
 		code := evm.StateDB.GetCode(addr)
-		if target, ok := types.ParseDelegation(code); ok {
+		if target, ok := types.ParseDelegationForFork(code, evm.chainRules.IsBogota); ok && !evm.IsProtocolVerifier(addr) {
 			// Note we only follow one level of delegation.
 			return evm.StateDB.GetCodeHash(target)
 		}

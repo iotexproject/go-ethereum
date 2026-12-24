@@ -52,6 +52,7 @@ const (
 	DynamicFeeTxType = 0x02
 	BlobTxType       = 0x03
 	SetCodeTxType    = 0x04
+	FrameTxType      = 0x06
 )
 
 // Transaction is an Ethereum transaction.
@@ -219,6 +220,8 @@ func (tx *Transaction) decodeTyped(b []byte) (TxData, error) {
 		inner = new(BlobTx)
 	case SetCodeTxType:
 		inner = new(SetCodeTx)
+	case FrameTxType:
+		inner = new(FrameTx)
 	default:
 		return nil, ErrTxTypeNotSupported
 	}
@@ -232,6 +235,12 @@ func (tx *Transaction) decodeTyped(b []byte) (TxData, error) {
 }
 
 func validateDecoded(inner TxData) error {
+	if inner.txType() == FrameTxType {
+		if inner.chainID().BitLen() > 256 {
+			return errOversizedSigValue
+		}
+		return nil
+	}
 	v, r, s := inner.rawSignatureValues()
 	if v.BitLen() > 256 || r.BitLen() > 256 || s.BitLen() > 256 {
 		return errOversizedSigValue
@@ -477,6 +486,9 @@ func (tx *Transaction) BlobGas() uint64 {
 	if blobtx, ok := tx.inner.(*BlobTx); ok {
 		return blobtx.blobGas()
 	}
+	if frametx, ok := tx.inner.(*FrameTx); ok {
+		return frametx.blobGas()
+	}
 	return 0
 }
 
@@ -492,6 +504,9 @@ func (tx *Transaction) BlobGasFeeCap() *big.Int {
 func (tx *Transaction) BlobHashes() []common.Hash {
 	if blobtx, ok := tx.inner.(*BlobTx); ok {
 		return blobtx.BlobHashes
+	}
+	if frametx, ok := tx.inner.(*FrameTx); ok {
+		return frametx.BlobVersionedHashes
 	}
 	return nil
 }
@@ -603,6 +618,46 @@ func (tx *Transaction) Time() time.Time {
 	return tx.time
 }
 
+// FrameSender returns the explicit sender address of a frame transaction.
+func (tx *Transaction) FrameSender() common.Address {
+	if ftx, ok := tx.inner.(*FrameTx); ok {
+		return ftx.Sender
+	}
+	return common.Address{}
+}
+
+// Frames returns the frames of a frame transaction, or nil for other types.
+func (tx *Transaction) Frames() []Frame {
+	if ftx, ok := tx.inner.(*FrameTx); ok {
+		return ftx.Frames
+	}
+	return nil
+}
+
+// FrameMaxFee returns the max fee budget of a frame transaction, or nil.
+func (tx *Transaction) FrameMaxFee() *uint256.Int {
+	if ftx, ok := tx.inner.(*FrameTx); ok {
+		return copyFrameInt(ftx.Fees.MaxFee)
+	}
+	return nil
+}
+
+// FrameSigHash returns the canonical EIP-8141 signature hash if tx is a FrameTx.
+func (tx *Transaction) FrameSigHash() common.Hash {
+	if ftx, ok := tx.inner.(*FrameTx); ok {
+		return ftx.sigHash(nil)
+	}
+	return common.Hash{}
+}
+
+// FrameTxData returns the underlying *FrameTx copy if tx is a FrameTx.
+func (tx *Transaction) FrameTxData() (*FrameTx, bool) {
+	if ftx, ok := tx.inner.(*FrameTx); ok {
+		return ftx.copy().(*FrameTx), true
+	}
+	return nil, false
+}
+
 // Hash returns the transaction hash.
 func (tx *Transaction) Hash() common.Hash {
 	if hash := tx.hash.Load(); hash != nil {
@@ -610,7 +665,9 @@ func (tx *Transaction) Hash() common.Hash {
 	}
 
 	var h common.Hash
-	if tx.Type() == LegacyTxType {
+	if ftx, ok := tx.inner.(*FrameTx); ok {
+		h = ftx.hash()
+	} else if tx.Type() == LegacyTxType {
 		h = rlpHash(tx.inner)
 	} else {
 		h = prefixedRlpHash(tx.Type(), tx.inner)

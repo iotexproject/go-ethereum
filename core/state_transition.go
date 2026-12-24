@@ -331,6 +331,9 @@ func (msg *Message) SkipExecutionGasCapCheck() *Message {
 
 // TransactionToMessage converts a transaction into a Message.
 func TransactionToMessage(tx *types.Transaction, s types.Signer, baseFee *big.Int) (*Message, error) {
+	if tx.Type() == types.FrameTxType {
+		return nil, types.ErrFrameTxNoOuterSender
+	}
 	from, err := types.Sender(s, tx)
 	if err != nil {
 		return nil, err
@@ -360,7 +363,6 @@ func TransactionToMessage(tx *types.Transaction, s types.Signer, baseFee *big.In
 	if overflow {
 		return nil, fmt.Errorf("blobGasFeeCap exceeds 256 bits: address %v", from.Hex())
 	}
-
 	msg := &Message{
 		From:                  from,
 		Nonce:                 tx.Nonce(),
@@ -924,7 +926,7 @@ func (st *stateTransition) executeCall(rules params.Rules, value *uint256.Int) (
 		// the account was deployed during this transaction. To handle correctly,
 		// simply wait until the final state of delegations is determined before
 		// performing the resolution and warming.
-		if addr, ok := types.ParseDelegation(st.state.GetCode(*msg.To)); ok {
+		if addr, ok := types.ParseDelegationForFork(st.state.GetCode(*msg.To), rules.IsBogota); ok {
 			st.state.AddAddressToAccessList(addr)
 		}
 	}
@@ -951,6 +953,11 @@ func (st *stateTransition) executeCall(rules params.Rules, value *uint256.Int) (
 		prior = st.gasRemaining
 		st.gasRemaining.DrainExecution()
 		st.traceBudgetChange(prior, tracing.GasChangeCallFailedExecution)
+	}
+	if vmerr == nil && rules.IsBogota {
+		if pds, ok := st.state.(vm.PendingDelegationStateDB); ok {
+			pds.ApplyPendingDelegations()
+		}
 	}
 	return ret, vmerr
 }
