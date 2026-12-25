@@ -214,8 +214,15 @@ func (evm *EVM) execTraced(scope *ScopeContext) (ret []byte, err error) {
 		var (
 			memorySize  uint64
 			dynamicCost GasCosts
+			refundDiff  int64
 		)
-		memorySize, dynamicCost, err = contract.meterDynamicGas(operation, evm, stack, mem)
+		if evm.readOnly && operation.dynamicGas != nil {
+			refundBefore := int64(evm.StateDB.GetRefund())
+			memorySize, dynamicCost, err = contract.meterDynamicGas(operation, evm, stack, mem)
+			refundDiff = int64(evm.StateDB.GetRefund()) - refundBefore
+		} else {
+			memorySize, dynamicCost, err = contract.meterDynamicGas(operation, evm, stack, mem)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -251,6 +258,9 @@ func (evm *EVM) execTraced(scope *ScopeContext) (ret []byte, err error) {
 		// Execute the operation
 		res, err = operation.execute(&pc, evm, callContext)
 		if err != nil {
+			if err == ErrWriteProtection {
+				evm.TxContext.DeltaRefundByDynamicGas += refundDiff
+			}
 			break
 		}
 		pc++

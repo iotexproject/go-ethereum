@@ -298,3 +298,7 @@ func (s *hookedStateDB) SetTxContext(thash common.Hash, ti int, blockAccessIndex
 func (s *hookedStateDB) IsNewAccount(addr common.Address) bool {
 	return s.GetNonce(addr) == 0
 }
+
+func (s *hookedStateDB) GetStorageRoot(addr common.Address) common.Hash {
+	return s.inner.GetStorageRoot(addr)
+}

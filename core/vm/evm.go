@@ -593,12 +593,19 @@ func (evm *EVM) create(caller common.Address, code []byte, gas GasBudget, value 
 		evm.StateDB.AddAddressToAccessList(address)
 	}
 	// Ensure there's no existing contract already at the designated address.
-	// Account is regarded as existent if either of these conditions is met:
+	// Account is regarded as existent if any of these three conditions is met:
 	// - the nonce is non-zero
 	// - the code is non-empty
+	// - the storage is non-empty (EIP-7610; retained pre-Amsterdam for IoTeX pre-Greenland CREATE2 compatibility)
 	contractHash := evm.StateDB.GetCodeHash(address)
+	var hasStorage bool
+	if !evm.chainRules.IsAmsterdam {
+		storageRoot := evm.StateDB.GetStorageRoot(address)
+		hasStorage = storageRoot != (common.Hash{}) && storageRoot != types.EmptyRootHash
+	}
 	if !evm.StateDB.IsNewAccount(address) ||
-		(contractHash != (common.Hash{}) && contractHash != types.EmptyCodeHash) { // non-empty code
+		(contractHash != (common.Hash{}) && contractHash != types.EmptyCodeHash) || // non-empty code
+		hasStorage { // non-empty storage
 		halt := gas.ExitHalt()
 		if evm.Config.Tracer.HasGasHook() {
 			evm.Config.Tracer.EmitGasChange(gas.AsTracing(), halt.AsTracing(), tracing.GasChangeCallFailedExecution)
@@ -657,6 +664,13 @@ func (evm *EVM) initNewContract(contract *Contract, address common.Address) ([]b
 	if err != nil {
 		return ret, err
 	}
+	// IoTeX: keep the pre-v1.17 check order (code size, 0xEF, deposit gas)
+	// before Amsterdam so receipt statuses for historical blocks match.
+	if !evm.chainRules.IsAmsterdam {
+		if err := CheckMaxCodeSize(&evm.chainRules, uint64(len(ret))); err != nil {
+			return ret, err
+		}
+	}
 	// Check prefix before gas calculation.
 	// Reject code starting with 0xEF if EIP-3541 is enabled.
 	if len(ret) >= 1 && ret[0] == 0xEF && evm.chainRules.IsLondon {
@@ -682,9 +696,6 @@ func (evm *EVM) initNewContract(contract *Contract, address common.Address) ([]b
 		createDataCost := uint64(len(ret)) * params.CreateDataGas
 		if !contract.chargeExecution(createDataCost, evm.Config.Tracer, tracing.GasChangeCallCodeStorage) {
 			return ret, ErrCodeStoreOutOfGas
-		}
-		if err := CheckMaxCodeSize(&evm.chainRules, uint64(len(ret))); err != nil {
-			return ret, err
 		}
 	}
 	// IoTeX: always call SetCode, even if the initcode returned empty code.

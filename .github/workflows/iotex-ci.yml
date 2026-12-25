@@ -1,0 +1,38 @@
+name: IoTeX Go Tests
+
+on:
+  push:
+    branches:
+      - iotex-v1.17.11
+      - hegota-pq
+  pull_request:
+    branches:
+      - iotex-v1.17.11
+      - hegota-pq
+      - osaka
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Go Vet & Core Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet
+        run: go vet ./params/... ./crypto/... ./core/types/... ./core/state/... ./core/vm/... ./eth/tracers/... ./core
+
+      - name: Test
+        run: go test -p 4 -count=1 ./params/... ./crypto/... ./core/types/... ./core/state/... ./core/vm/... ./eth/tracers/native/... ./eth/tracers/internal/tracetest/... ./core

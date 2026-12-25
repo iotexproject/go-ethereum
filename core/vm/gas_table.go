@@ -96,7 +96,9 @@ var (
 )
 
 func gasSStore(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memorySize uint64) (GasCosts, error) {
-	if evm.readOnly {
+	// IoTeX: before Okhotsk (Berlin), defer readOnly write-protection to opSstore
+	// so dynamicGas refund updates follow the pre-v1.17 order on historical blocks.
+	if evm.readOnly && (evm.chainConfig == nil || evm.chainConfig.GreenlandBlock == nil) {
 		return GasCosts{}, ErrWriteProtection
 	}
 	var (
@@ -183,7 +185,9 @@ func gasSStore(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memorySi
 //				(2.2.2.1.) If original value is 0, add SSTORE_SET_GAS - SLOAD_GAS to refund counter.
 //				(2.2.2.2.) Otherwise, add SSTORE_RESET_GAS - SLOAD_GAS gas to refund counter.
 func gasSStoreEIP2200(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memorySize uint64) (GasCosts, error) {
-	if evm.readOnly {
+	// IoTeX: before Okhotsk (Berlin), defer readOnly write-protection to opSstore
+	// so dynamicGas refund updates follow the pre-v1.17 order on historical blocks.
+	if evm.readOnly && (evm.chainConfig == nil || evm.chainConfig.GreenlandBlock == nil) {
 		return GasCosts{}, ErrWriteProtection
 	}
 	// If we fail the minimum gas availability invariant, fail (0)
@@ -525,7 +529,9 @@ func gasStaticCallIntrinsic(evm *EVM, contract *Contract, stack *Stack, mem *Mem
 }
 
 func gasSelfdestruct(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memorySize uint64) (GasCosts, error) {
-	if evm.readOnly {
+	// IoTeX: before Okhotsk (Berlin), defer readOnly write-protection to opSelfdestruct
+	// so dynamicGas refund updates follow the pre-v1.17 order on historical blocks.
+	if evm.readOnly && (evm.chainConfig == nil || evm.chainConfig.GreenlandBlock == nil) {
 		return GasCosts{}, ErrWriteProtection
 	}
 	var gas uint64

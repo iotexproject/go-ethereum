@@ -828,8 +828,18 @@ mainLoop:
 				res, err = nil, ErrOutOfGas
 				break mainLoop
 			}
-			var memorySize uint64
-			if memorySize, _, err = contract.meterDynamicGas(operation, evm, stack, mem); err != nil {
+			var (
+				memorySize uint64
+				refundDiff int64
+			)
+			if evm.readOnly && operation.dynamicGas != nil {
+				refundBefore := int64(evm.StateDB.GetRefund())
+				memorySize, _, err = contract.meterDynamicGas(operation, evm, stack, mem)
+				refundDiff = int64(evm.StateDB.GetRefund()) - refundBefore
+			} else {
+				memorySize, _, err = contract.meterDynamicGas(operation, evm, stack, mem)
+			}
+			if err != nil {
 				return nil, err
 			}
 			if memorySize > 0 {
@@ -837,6 +847,9 @@ mainLoop:
 			}
 			res, err = operation.execute(&pc, evm, scope)
 			if err != nil {
+				if err == ErrWriteProtection {
+					evm.TxContext.DeltaRefundByDynamicGas += refundDiff
+				}
 				break mainLoop
 			}
 			sp = stack.len()

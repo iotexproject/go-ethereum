@@ -659,6 +659,9 @@ func (c *ChainConfig) IsEIP158(num *big.Int) bool {
 // IsEIP170 returns whether EIP-170 is active at the given block and time,
 // with EIP170Time taking precedence over EIP170Block.
 func (c *ChainConfig) IsEIP170(num *big.Int, time uint64) bool {
+	if c.GreenlandBlock != nil {
+		return isBlockForked(c.GreenlandBlock, num)
+	}
 	block, timestamp := c.eip170Schedule()
 	if timestamp != nil {
 		return isTimestampForked(timestamp, time)
