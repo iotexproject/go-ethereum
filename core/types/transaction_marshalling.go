@@ -19,11 +19,13 @@ package types
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto/kzg4844"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 )
 
@@ -556,11 +558,13 @@ func (tx *Transaction) UnmarshalJSON(input []byte) error {
 		if dec.Frames == nil {
 			return errors.New("missing required field 'frames' in transaction")
 		}
-		itx.Frames = dec.Frames
-		itx.NonceKeys = make([]*uint256.Int, len(dec.NonceKeys))
-		for i := range dec.NonceKeys {
-			itx.NonceKeys[i] = (*uint256.Int)(&dec.NonceKeys[i])
+		if len(dec.Frames) > params.FrameTxMaxFrames {
+			return fmt.Errorf("%w: frame count exceeds maximum %d", ErrFrameTxInvalidFormat, params.FrameTxMaxFrames)
 		}
+		if len(dec.NonceKeys) != 0 {
+			return fmt.Errorf("%w: %v", ErrFrameTxInvalidFormat, errNonceKeysNotEmpty)
+		}
+		itx.Frames = dec.Frames
 		if dec.MaxFee == nil {
 			return errors.New("missing required field 'maxFee' for txdata")
 		}

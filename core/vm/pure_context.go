@@ -45,10 +45,16 @@ func opInvalidInPureContext(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, 
 // IoTeX's 0x64000B PQVerifier is admitted; EIP-8151's stateful 0x01 ECRECOVER
 // and all deployed contracts are forbidden).
 func newPureInstructionSet(base *JumpTable) *JumpTable {
-	halt := &operation{execute: opInvalidInPureContext, maxStack: maxStack(0, 0)}
 	jt := new(JumpTable)
 	for i := range jt {
-		jt[i] = halt
+		// Preserve original stack bounds so tracers (e.g. erc7562Tracer) and
+		// lookahead checks (e.g. pendingAccountCreation on CREATE) never observe
+		// an underflowed stack before opInvalidInPureContext executes.
+		jt[i] = &operation{
+			execute:  opInvalidInPureContext,
+			minStack: base[i].minStack,
+			maxStack: base[i].maxStack,
+		}
 	}
 	for _, r := range pureContextAdmitted {
 		for op := int(r[0]); op <= int(r[1]); op++ {

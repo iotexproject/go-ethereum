@@ -894,6 +894,11 @@ func (st *stateTransition) executeCreate(rules params.Rules, value *uint256.Int)
 		st.gasRemaining.DrainExecution()
 		st.traceBudgetChange(prior, tracing.GasChangeCallFailedExecution)
 	}
+	if vmerr == nil && rules.IsBogota {
+		if pds, ok := st.state.(vm.PendingDelegationStateDB); ok {
+			pds.ApplyPendingDelegations()
+		}
+	}
 	return ret, vmerr
 }
 

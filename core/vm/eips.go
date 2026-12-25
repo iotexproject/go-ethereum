@@ -219,6 +219,7 @@ func opTstore(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
 
 // opBaseFee implements BASEFEE opcode
 func opBaseFee(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	evm.noteBlockEnvRead()
 	scope.Stack.get().SetFromBig(evm.Context.BaseFee)
 	return nil, nil
 }
@@ -283,6 +284,7 @@ func opBlobHash(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
 
 // opBlobBaseFee implements BLOBBASEFEE opcode
 func opBlobBaseFee(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	evm.noteBlockEnvRead()
 	scope.Stack.get().SetFromBig(evm.Context.BlobBaseFee)
 	return nil, nil
 }
@@ -409,6 +411,15 @@ func enable8037And8038(jt *JumpTable) {
 	jt[SELFDESTRUCT].dynamicGas = gasSelfdestruct8037And8038
 }
 
+// isDelegationCode reports whether code is an EIP-7702 (0xef0100) or EIP-7851
+// (0xef0101) delegation indicator prefix. Locking to a delegated target would
+// freeze the account because delegation resolution is single-hop and executing
+// the indicator fails with invalid opcode 0xef.
+func isDelegationCode(code []byte) bool {
+	return bytes.HasPrefix(code, types.EIP7702DelegationPrefix) ||
+		bytes.HasPrefix(code, types.EIP7851DelegationPrefix)
+}
+
 // validateSelfDelegateTarget runs all in-protocol EIP-7851 / IoTeX target checks
 // and, if installed, calls evm.Context.CanSetDelegation ONCE.
 func validateSelfDelegateTarget(evm *EVM, readOnly bool, addr, target common.Address) (code []byte, err error) {
@@ -431,7 +442,8 @@ func validateSelfDelegateTarget(evm *EVM, readOnly bool, addr, target common.Add
 	if evm.IsProtocolVerifier(target) {
 		return nil, ErrSelfDelegateInvalidTarget
 	}
-	if evm.StateDB.GetCodeSize(target) == 0 {
+	targetCode := evm.StateDB.GetCode(target)
+	if len(targetCode) == 0 || isDelegationCode(targetCode) {
 		return nil, ErrSelfDelegateInvalidTarget
 	}
 	if evm.Context.CanSetDelegation != nil {
@@ -503,7 +515,7 @@ func opSetSelfDelegate(_ *uint64, evm *EVM, scope *ScopeContext) ([]byte, error)
 func enable7851(jt *JumpTable) {
 	jt[SETSELFDELEGATE] = &operation{
 		execute:     opSetSelfDelegate,
-		constantGas: params.WarmAccountAccessBogota,
+		constantGas: params.WarmStorageReadCostEIP2929,
 		dynamicGas:  gasSetSelfDelegate,
 		minStack:    minStack(1, 0),
 		maxStack:    maxStack(1, 0),

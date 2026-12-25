@@ -39,14 +39,18 @@ const (
 )
 
 var (
-	ErrFrameTxInvalidExecution      = errors.New("invalid frame execution")
+	// ErrFrameTxInvalid is the shared sentinel error for invalid EIP-8141 frame
+	// transactions (rejected before inclusion, as distinct from an included
+	// transaction whose body frame reverted with ErrExecutionReverted).
+	ErrFrameTxInvalid               = errors.New("invalid frame transaction")
+	ErrFrameTxInvalidExecution      = fmt.Errorf("%w: invalid frame execution", ErrFrameTxInvalid)
+	ErrFrameTxFeeCapTooLow          = fmt.Errorf("%w: max_fee below required base fee", ErrFrameTxInvalid)
+	ErrFrameTxNonceMismatch         = fmt.Errorf("%w: nonce mismatch", ErrFrameTxInvalid)
+	ErrFrameTxProofFailed           = fmt.Errorf("%w: proof failed", ErrFrameTxInvalid)
+	ErrFrameTxVerifyFailed          = fmt.Errorf("%w: verify failed", ErrFrameTxInvalid)
+	ErrFrameTxInvalidOrdering       = fmt.Errorf("%w: invalid prefix ordering", ErrFrameTxInvalid)
+	ErrFrameTxNotApproved           = fmt.Errorf("%w: not approved", ErrFrameTxInvalid)
 	ErrFrameTxCancelled             = errors.New("frame transaction cancelled")
-	ErrFrameTxFeeCapTooLow          = errors.New("frame transaction max_fee below required base fee")
-	ErrFrameTxNonceMismatch         = errors.New("frame transaction nonce mismatch")
-	ErrFrameTxProofFailed           = errors.New("frame transaction proof failed")
-	ErrFrameTxVerifyFailed          = errors.New("frame transaction verify failed")
-	ErrFrameTxInvalidOrdering       = errors.New("frame transaction invalid prefix ordering")
-	ErrFrameTxNotApproved           = errors.New("frame transaction not approved")
 	ErrFrameTxMissingSecp256k1Claim = errors.New("frame transaction SET_DELEGATE requires secp256k1 claim")
 )
 
@@ -79,8 +83,14 @@ type FrameExecConfig struct {
 	ExpectedNonce *uint64
 }
 
-// FramePrefixResult captures the validated payer, fee escrow, and state read
-// set produced by ExecuteFramePrefix without executing SENDER or DEFAULT frames.
+// FramePrefixResult captures the validated payer, fee escrow, state read set,
+// and block-environment dependency produced by ExecuteFramePrefix without
+// executing SENDER or DEFAULT frames.
+//
+// Note: MaxCost depends on the current block's BaseFee (and BlobBaseFee) via
+// types.FrameTxFeeBudget. Callers caching FramePrefixResult across blocks MUST
+// recompute MaxCost (and re-check payer balance >= MaxCost) whenever BaseFee
+// changes, even when ReadsBlockEnv is false and ReadAccounts are unchanged.
 type FramePrefixResult struct {
 	Payer         common.Address
 	MaxCost       *big.Int
@@ -93,6 +103,12 @@ type FramePrefixResult struct {
 	// ReadSlots maps each account whose storage slots were read during the
 	// prefix to its sorted list of read storage keys.
 	ReadSlots map[common.Address][]common.Hash
+	// ReadsBlockEnv is true if any frame in the prefix executed a block-
+	// environment or gas-price opcode (TIMESTAMP, NUMBER, BLOCKHASH, COINBASE,
+	// PREVRANDAO/DIFFICULTY, GASLIMIT, BASEFEE, BLOBBASEFEE, or GASPRICE).
+	// Callers caching prefix validity across blocks must revalidate whenever
+	// ReadsBlockEnv is true.
+	ReadsBlockEnv bool
 }
 
 type logReaderStateDB interface {
@@ -238,7 +254,7 @@ func ExecuteFrameTx(evm *EVM, tx *types.FrameTx, precompiles []common.Address, c
 		return nil, fmt.Errorf("%w: EIP-8141 not active", ErrFrameTxInvalidExecution)
 	}
 	if err := tx.ValidateStatic(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrFrameTxInvalid, err)
 	}
 	if evm.chainConfig.ChainID != nil && tx.ChainID.CmpBig(evm.chainConfig.ChainID) != 0 {
 		return nil, fmt.Errorf("%w: chain ID mismatch", ErrFrameTxInvalidExecution)
@@ -249,19 +265,19 @@ func ExecuteFrameTx(evm *EVM, tx *types.FrameTx, precompiles []common.Address, c
 
 	intrinsicGas, err := types.FrameTxIntrinsicGas(tx.Frames, tx.Sender)
 	if err != nil {
-		return nil, ErrGasUintOverflow
+		return nil, fmt.Errorf("%w: %w", ErrFrameTxInvalid, ErrGasUintOverflow)
 	}
 	floorDataGas, err := types.FrameTxFloorGasForState(tx.Frames, tx.Sender, evm.StateDB.GetCodeHash)
 	if err != nil {
-		return nil, ErrGasUintOverflow
+		return nil, fmt.Errorf("%w: %w", ErrFrameTxInvalid, ErrGasUintOverflow)
 	}
 	executionGas, stateGas := types.FrameTxBudgetTotals(tx.Frames)
 	if stdmath.MaxUint64-intrinsicGas < executionGas || stdmath.MaxUint64-(intrinsicGas+executionGas) < stateGas {
-		return nil, ErrGasUintOverflow
+		return nil, fmt.Errorf("%w: %w", ErrFrameTxInvalid, ErrGasUintOverflow)
 	}
 	maxGas := max(intrinsicGas+executionGas, floorDataGas) + stateGas
 	if maxGas > params.MaxTxGas {
-		return nil, fmt.Errorf("%w: transaction gas limit too high (cap: %d, derived: %d)", types.ErrFrameTxInvalidFormat, params.MaxTxGas, maxGas)
+		return nil, fmt.Errorf("%w: %w: transaction gas limit too high (cap: %d, derived: %d)", ErrFrameTxInvalid, types.ErrFrameTxInvalidFormat, params.MaxTxGas, maxGas)
 	}
 
 	baseFee := new(uint256.Int)
@@ -269,7 +285,7 @@ func ExecuteFrameTx(evm *EVM, tx *types.FrameTx, precompiles []common.Address, c
 		var overflow bool
 		baseFee, overflow = uint256.FromBig(evm.Context.BaseFee)
 		if overflow {
-			return nil, fmt.Errorf("invalid baseFee: %v", evm.Context.BaseFee)
+			return nil, fmt.Errorf("%w: invalid baseFee: %v", ErrFrameTxInvalid, evm.Context.BaseFee)
 		}
 	}
 	blobGas := uint64(len(tx.BlobVersionedHashes)) * params.BlobTxBlobGasPerBlob
@@ -278,7 +294,7 @@ func ExecuteFrameTx(evm *EVM, tx *types.FrameTx, precompiles []common.Address, c
 		var overflow bool
 		blobBaseFee, overflow = uint256.FromBig(evm.Context.BlobBaseFee)
 		if overflow {
-			return nil, fmt.Errorf("invalid blobBaseFee: %v", evm.Context.BlobBaseFee)
+			return nil, fmt.Errorf("%w: invalid blobBaseFee: %v", ErrFrameTxInvalid, evm.Context.BlobBaseFee)
 		}
 	}
 
@@ -407,7 +423,7 @@ func ExecuteFrameTx(evm *EVM, tx *types.FrameTx, precompiles []common.Address, c
 			evm.StateDB.RevertToSnapshot(frameSnapshot)
 			frameCtx.RestoreSnapshot(entryCtx)
 			if frame.Mode == types.ModeVerify {
-				return nil, fmt.Errorf("%w: VERIFY frame %d failed: %w", ErrFrameTxVerifyFailed, i, vmerr)
+				return nil, fmt.Errorf("%w: VERIFY frame %d failed: %v", ErrFrameTxVerifyFailed, i, vmerr)
 			}
 		} else if pds != nil {
 			pds.ApplyPendingDelegations()
@@ -522,7 +538,7 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 		return nil, fmt.Errorf("%w: EIP-8141 not active", ErrFrameTxInvalidExecution)
 	}
 	if err := tx.ValidateStatic(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrFrameTxInvalid, err)
 	}
 	if evm.chainConfig.ChainID != nil && tx.ChainID.CmpBig(evm.chainConfig.ChainID) != 0 {
 		return nil, fmt.Errorf("%w: chain ID mismatch", ErrFrameTxInvalidExecution)
@@ -530,6 +546,9 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 	stateNonce := evm.StateDB.GetNonce(tx.Sender)
 	expectedNonce := stateNonce
 	if cfg.ExpectedNonce != nil {
+		if *cfg.ExpectedNonce < stateNonce {
+			return nil, fmt.Errorf("%w: expected nonce %d below state nonce %d", ErrFrameTxNonceMismatch, *cfg.ExpectedNonce, stateNonce)
+		}
 		expectedNonce = *cfg.ExpectedNonce
 	}
 	if tx.Nonce != expectedNonce {
@@ -548,7 +567,7 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 				return nil, fmt.Errorf("%w: PROOF/VERIFY frame %d after body frame", ErrFrameTxInvalidOrdering, i)
 			}
 			if stdmath.MaxUint64-prefixGasBudget < tx.Frames[i].GasLimits.Execution {
-				return nil, ErrGasUintOverflow
+				return nil, fmt.Errorf("%w: %w", ErrFrameTxInvalid, ErrGasUintOverflow)
 			}
 			prefixGasBudget += tx.Frames[i].GasLimits.Execution
 			prefixEnd = i + 1
@@ -565,19 +584,19 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 
 	intrinsicGas, err := types.FrameTxIntrinsicGas(tx.Frames, tx.Sender)
 	if err != nil {
-		return nil, ErrGasUintOverflow
+		return nil, fmt.Errorf("%w: %w", ErrFrameTxInvalid, ErrGasUintOverflow)
 	}
 	floorDataGas, err := types.FrameTxFloorGasForState(tx.Frames, tx.Sender, evm.StateDB.GetCodeHash)
 	if err != nil {
-		return nil, ErrGasUintOverflow
+		return nil, fmt.Errorf("%w: %w", ErrFrameTxInvalid, ErrGasUintOverflow)
 	}
 	executionGas, stateGas := types.FrameTxBudgetTotals(tx.Frames)
 	if stdmath.MaxUint64-intrinsicGas < executionGas || stdmath.MaxUint64-(intrinsicGas+executionGas) < stateGas {
-		return nil, ErrGasUintOverflow
+		return nil, fmt.Errorf("%w: %w", ErrFrameTxInvalid, ErrGasUintOverflow)
 	}
 	maxGas := max(intrinsicGas+executionGas, floorDataGas) + stateGas
 	if maxGas > params.MaxTxGas {
-		return nil, fmt.Errorf("%w: transaction gas limit too high (cap: %d, derived: %d)", types.ErrFrameTxInvalidFormat, params.MaxTxGas, maxGas)
+		return nil, fmt.Errorf("%w: %w: transaction gas limit too high (cap: %d, derived: %d)", ErrFrameTxInvalid, types.ErrFrameTxInvalidFormat, params.MaxTxGas, maxGas)
 	}
 
 	baseFee := new(uint256.Int)
@@ -585,7 +604,7 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 		var overflow bool
 		baseFee, overflow = uint256.FromBig(evm.Context.BaseFee)
 		if overflow {
-			return nil, fmt.Errorf("invalid baseFee: %v", evm.Context.BaseFee)
+			return nil, fmt.Errorf("%w: invalid baseFee: %v", ErrFrameTxInvalid, evm.Context.BaseFee)
 		}
 	}
 	blobGas := uint64(len(tx.BlobVersionedHashes)) * params.BlobTxBlobGasPerBlob
@@ -594,7 +613,7 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 		var overflow bool
 		blobBaseFee, overflow = uint256.FromBig(evm.Context.BlobBaseFee)
 		if overflow {
-			return nil, fmt.Errorf("invalid blobBaseFee: %v", evm.Context.BlobBaseFee)
+			return nil, fmt.Errorf("%w: invalid blobBaseFee: %v", ErrFrameTxInvalid, evm.Context.BlobBaseFee)
 		}
 	}
 
@@ -696,7 +715,7 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 		if vmerr != nil {
 			evm.StateDB.RevertToSnapshot(frameSnapshot)
 			frameCtx.RestoreSnapshot(entryCtx)
-			return nil, fmt.Errorf("%w: VERIFY frame %d failed: %w", ErrFrameTxVerifyFailed, i, vmerr)
+			return nil, fmt.Errorf("%w: VERIFY frame %d failed: %v", ErrFrameTxVerifyFailed, i, vmerr)
 		}
 		prefixGasUsed += receipt.GasUsed
 		frameCtx.Receipts = append(frameCtx.Receipts, receipt)
@@ -713,6 +732,7 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 		PrefixGasUsed: prefixGasUsed,
 		ReadAccounts:  readAccounts,
 		ReadSlots:     readSlots,
+		ReadsBlockEnv: frameCtx.ReadsBlockEnv,
 	}, nil
 }
 
@@ -764,7 +784,7 @@ func executeNonProofFrame(evm *EVM, frameCtx *FrameContext, frame *types.Frame, 
 	}
 
 	mkReceipt := func(remGas uint64, err error) (types.FrameReceipt, error) {
-		if err != nil && err != ErrExecutionReverted {
+		if err != nil && !errors.Is(err, ErrExecutionReverted) {
 			remGas = 0
 		}
 		status := FrameStatusSuccess
@@ -807,18 +827,29 @@ func executeNonProofFrame(evm *EVM, frameCtx *FrameContext, frame *types.Frame, 
 		}
 		delegate := common.BytesToAddress(frame.Data[len(types.FrameTxSetDelegateSelector):])
 		if delegate == (common.Address{}) {
-			return mkReceipt(gas, ErrSelfDelegateZeroTarget)
+			// Per EIP-7851 (2a8d5a46), zero target reverts (preserving unused frame gas).
+			return mkReceipt(gas, ErrExecutionReverted)
 		}
 		if !frameCtx.ProvesSecp256k1Signature(frameCtx.Sender) {
 			return mkReceipt(gas, ErrFrameTxMissingSecp256k1Claim)
 		}
-		// Charge cold/warm account access for inspecting target code, then reject
-		// self, precompiles, protocol verifiers (0x81a1), and codeless addresses.
-		delegateCode, ok := chargeAccess(delegate)
-		if !ok {
+		// Charge unified EIP-2929 account access cost (2,600 cold / 100 warm,
+		// matching SETSELFDELEGATE) for inspecting target's code.
+		accessCost := params.ColdAccountAccessCostEIP2929
+		if evm.StateDB.AddressInAccessList(delegate) {
+			accessCost = params.WarmStorageReadCostEIP2929
+		}
+		if gas < accessCost {
 			return mkReceipt(0, ErrOutOfGas)
 		}
-		if delegate == frameCtx.Sender || evm.IsProtocolVerifier(delegate) || slices.Contains(precompiles, delegate) || len(delegateCode) == 0 {
+		gas -= accessCost
+		evm.StateDB.AddAddressToAccessList(delegate)
+		delegateCode := evm.StateDB.GetCode(delegate)
+
+		// Reject self, precompiles, protocol verifiers (0x81a1), codeless
+		// addresses, and already-delegated targets (0xef0100 / 0xef0101).
+		if delegate == frameCtx.Sender || evm.IsProtocolVerifier(delegate) || slices.Contains(precompiles, delegate) ||
+			len(delegateCode) == 0 || isDelegationCode(delegateCode) {
 			return mkReceipt(gas, ErrSelfDelegateInvalidTarget)
 		}
 		if _, isPre := evm.precompile(delegate); isPre {

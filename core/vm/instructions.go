@@ -400,11 +400,13 @@ func opExtCodeHash(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
 }
 
 func opGasprice(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	evm.noteBlockEnvRead()
 	scope.Stack.get().Set(evm.GasPrice)
 	return nil, nil
 }
 
 func opBlockhash(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	evm.noteBlockEnvRead()
 	num := scope.Stack.peek()
 	num64, overflow := num.Uint64WithOverflow()
 	if overflow {
@@ -435,31 +437,37 @@ func opBlockhash(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
 }
 
 func opCoinbase(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	evm.noteBlockEnvRead()
 	scope.Stack.get().SetBytes(evm.Context.Coinbase.Bytes())
 	return nil, nil
 }
 
 func opTimestamp(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	evm.noteBlockEnvRead()
 	scope.Stack.get().SetUint64(evm.Context.Time)
 	return nil, nil
 }
 
 func opNumber(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	evm.noteBlockEnvRead()
 	scope.Stack.get().SetFromBig(evm.Context.BlockNumber)
 	return nil, nil
 }
 
 func opDifficulty(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	evm.noteBlockEnvRead()
 	scope.Stack.get().SetFromBig(evm.Context.Difficulty)
 	return nil, nil
 }
 
 func opRandom(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	evm.noteBlockEnvRead()
 	scope.Stack.get().SetBytes(evm.Context.Random.Bytes())
 	return nil, nil
 }
 
 func opGasLimit(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
+	evm.noteBlockEnvRead()
 	scope.Stack.get().SetUint64(evm.Context.GasLimit)
 	return nil, nil
 }

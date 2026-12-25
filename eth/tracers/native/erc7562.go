@@ -423,6 +423,9 @@ func (t *erc7562Tracer) storeUsedOpcode(opcode vm.OpCode, currentCallFrame *call
 
 func (t *erc7562Tracer) handleStorageAccess(opcode vm.OpCode, scope tracing.OpContext, currentCallFrame *callFrameWithOpcodes) {
 	if opcode == vm.SLOAD || opcode == vm.SSTORE || opcode == vm.TLOAD || opcode == vm.TSTORE {
+		if len(scope.StackData()) < 1 {
+			return
+		}
 		slot := common.BytesToHash(peepStack(scope.StackData(), 0).Bytes())
 		addr := scope.Address()
 
@@ -446,6 +449,9 @@ func (t *erc7562Tracer) handleStorageAccess(opcode vm.OpCode, scope tracing.OpCo
 
 func (t *erc7562Tracer) storeKeccak(opcode vm.OpCode, scope tracing.OpContext) {
 	if opcode == vm.KECCAK256 {
+		if len(scope.StackData()) < 2 {
+			return
+		}
 		dataOffset := peepStack(scope.StackData(), 0).Uint64()
 		dataLength := peepStack(scope.StackData(), 1).Uint64()
 		preimage, err := internal.GetMemoryCopyPadded(scope.MemoryData(), int64(dataOffset), int64(dataLength))
@@ -458,7 +464,7 @@ func (t *erc7562Tracer) storeKeccak(opcode vm.OpCode, scope tracing.OpContext) {
 }
 
 func (t *erc7562Tracer) handleExtOpcodes(opcode vm.OpCode, currentCallFrame *callFrameWithOpcodes) {
-	if isEXT(t.lastOpWithStack.Opcode) {
+	if isEXT(t.lastOpWithStack.Opcode) && len(t.lastOpWithStack.StackTopItems) >= 1 {
 		addr := common.HexToAddress(t.lastOpWithStack.StackTopItems[0].Hex())
 
 		// only store the last EXTCODE* opcode per address - could even be a boolean for our current use-case
@@ -476,6 +482,9 @@ func (t *erc7562Tracer) handleAccessedContractSize(opcode vm.OpCode, scope traci
 		n := 0
 		if !isEXT(opcode) {
 			n = 1
+		}
+		if len(scope.StackData()) <= n {
+			return
 		}
 		addr := common.BytesToAddress(peepStack(scope.StackData(), n).Bytes())
 		if _, ok := currentCallFrame.ContractSize[addr]; !ok {

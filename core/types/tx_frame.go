@@ -348,6 +348,9 @@ func (tx *FrameTx) gasTipCap() *big.Int {
 }
 func (tx *FrameTx) gasPrice() *big.Int { return tx.gasFeeCap() }
 
+// gas returns a stateless lower bound for the FrameTx gas limit (see
+// FrameTxMaxGas). Callers needing exact state-dependent accounting MUST use
+// FrameTxMaxGasForState.
 func (tx *FrameTx) gas() uint64 {
 	total, err := FrameTxMaxGas(tx.Frames, tx.Sender)
 	if err != nil {
@@ -713,6 +716,10 @@ func FrameTxFloorGas(frames []Frame) (uint64, error) {
 	return gas + highBytes*params.FrameTxNonProofFloorGasPerByte, nil
 }
 
+// FrameTxMaxGas returns a stateless lower bound for the frame transaction gas
+// limit (assuming 64 gas/B for all PROOF frames). For non-canonical contract
+// verifiers charged at 250 gas/B, this is lower than the consensus limit;
+// callers MUST use FrameTxMaxGasForState whenever state is available.
 func FrameTxMaxGas(frames []Frame, sender common.Address) (uint64, error) {
 	execution, state, err := FrameTxGasReservation(frames, sender)
 	if err != nil {

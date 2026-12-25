@@ -324,6 +324,11 @@ func (tx *Transaction) Data() []byte { return tx.inner.data() }
 func (tx *Transaction) AccessList() AccessList { return tx.inner.accessList() }
 
 // Gas returns the gas limit of the transaction.
+//
+// For FrameTxType (0x06), Gas returns a stateless lower bound assuming 64 gas/B
+// for all PROOF frames (which can underestimate non-canonical contract verifiers
+// charged at 250 gas/B). Callers needing the exact state-dependent reservation
+// MUST call FrameTxMaxGasForState.
 func (tx *Transaction) Gas() uint64 { return tx.inner.gas() }
 
 // GasPrice returns the gas price of the transaction.

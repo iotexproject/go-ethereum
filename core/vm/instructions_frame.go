@@ -58,6 +58,13 @@ type FrameContext struct {
 	SenderApproved     bool
 	Payer              *common.Address
 	SkipNonceIncrement bool // true in ExecuteFramePrefix when checking a future queued nonce
+	ReadsBlockEnv      bool // true if any frame read a block-env or GASPRICE opcode
+}
+
+func (evm *EVM) noteBlockEnvRead() {
+	if fc := evm.TxContext.FrameContext; fc != nil {
+		fc.ReadsBlockEnv = true
+	}
 }
 
 // CurrentTarget returns the resolved target of the currently executing frame.
