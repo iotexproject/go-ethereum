@@ -903,6 +903,26 @@ func opStop(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
 	return nil, errStopToken
 }
 
+// iotexLegacySelfdestruct reports whether SELFDESTRUCT must keep the StateDB
+// call sequence of go-ethereum before v1.17: always on IoTeX chain configs
+// (GreenlandBlock set) before Amsterdam, never on Ethereum configs.
+//
+// IoTeX's StateDB writes every balance change into the block's delta-state
+// queue, and the hash of that queue is checked in the block header. v1.17
+// changed the order and number of balance calls made by SELFDESTRUCT (credit
+// before debit for new contracts, no call at all when an existing contract
+// self-destructs to itself), so the same transaction would produce a
+// different digest than older IoTeX nodes and the block would be rejected.
+//
+// Note that core/state.StateDB.SelfDestruct no longer clears the balance, so
+// on the pre-Cancun legacy path go-ethereum's own StateDB keeps the balance of
+// the destructed account readable until the end of the transaction. IoTeX does
+// not execute blocks with core/state.StateDB; its StateDB clears the balance
+// in SelfDestruct, as before v1.17.
+func (evm *EVM) iotexLegacySelfdestruct() bool {
+	return evm.chainConfig != nil && evm.chainConfig.GreenlandBlock != nil && !evm.chainRules.IsAmsterdam
+}
+
 func opSelfdestruct(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
 	if evm.readOnly {
 		return nil, ErrWriteProtection
@@ -913,14 +933,22 @@ func opSelfdestruct(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {
 		top         = scope.Stack.pop1()
 		beneficiary = common.Address(top.Bytes20())
 	)
-	// The funds are burned immediately if the beneficiary is the caller itself,
-	// in this case, the beneficiary's balance is not increased.
-	if this != beneficiary {
+	if evm.iotexLegacySelfdestruct() {
+		// IoTeX: pre-v1.17 call sequence. Credit the beneficiary (even when it
+		// is the contract itself), then SelfDestruct, which on IoTeX clears
+		// the remaining balance and writes the account.
 		evm.StateDB.AddBalance(beneficiary, balance, tracing.BalanceIncreaseSelfdestruct)
+		evm.StateDB.SelfDestruct(this)
+	} else {
+		// The funds are burned immediately if the beneficiary is the caller itself,
+		// in this case, the beneficiary's balance is not increased.
+		if this != beneficiary {
+			evm.StateDB.AddBalance(beneficiary, balance, tracing.BalanceIncreaseSelfdestruct)
+		}
+		// Clear any leftover funds for the account being destructed.
+		evm.StateDB.SubBalance(this, balance, tracing.BalanceDecreaseSelfdestruct)
+		evm.StateDB.SelfDestruct(this)
 	}
-	// Clear any leftover funds for the account being destructed.
-	evm.StateDB.SubBalance(this, balance, tracing.BalanceDecreaseSelfdestruct)
-	evm.StateDB.SelfDestruct(this)
 
 	if tracer := evm.Config.Tracer; tracer != nil {
 		tracer.EmitEnter(evm.depth, byte(SELFDESTRUCT), this, beneficiary, []byte{}, tracing.Gas{}, balance.ToBig())
@@ -940,6 +968,22 @@ func opSelfdestruct6780(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, erro
 		beneficiary = common.Address(top.Bytes20())
 		newContract = evm.StateDB.IsNewContract(this)
 	)
+	if evm.iotexLegacySelfdestruct() {
+		// IoTeX: pre-v1.17 EIP-6780 call sequence. Always move the balance
+		// with SubBalance(this) followed by AddBalance(beneficiary), even when
+		// the beneficiary is the contract itself, and delete the account only
+		// if it was created in this transaction.
+		evm.StateDB.SubBalance(this, balance, tracing.BalanceDecreaseSelfdestruct)
+		evm.StateDB.AddBalance(beneficiary, balance, tracing.BalanceIncreaseSelfdestruct)
+		if newContract {
+			evm.StateDB.SelfDestruct(this)
+		}
+		if tracer := evm.Config.Tracer; tracer != nil {
+			tracer.EmitEnter(evm.depth, byte(SELFDESTRUCT), this, beneficiary, []byte{}, tracing.Gas{}, balance.ToBig())
+			tracer.EmitExit(evm.depth, []byte{}, tracing.Gas{}, tracing.Gas{}, nil, false)
+		}
+		return nil, errStopToken
+	}
 	// Contract is new and will actually be deleted.
 	if newContract {
 		if this != beneficiary { // Skip no-op transfer when self-destructing to self.
