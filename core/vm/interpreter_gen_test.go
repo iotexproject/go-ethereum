@@ -90,6 +90,15 @@ var diffForks = func() []struct {
 		ConstantinopleBlock: big.NewInt(0),
 	}
 
+	// bogotaOnly: Prague + Bogota without Osaka or Amsterdam (IoTeX Atlantic
+	// single-dimensional gas schedule).
+	bogotaOnly := *params.MergedTestChainConfig
+	bogotaTime := uint64(0)
+	bogotaOnly.PragueTime = &bogotaTime
+	bogotaOnly.OsakaTime = nil
+	bogotaOnly.AmsterdamTime = nil
+	bogotaOnly.BogotaTime = &bogotaTime
+
 	return []struct {
 		name   string
 		cfg    *params.ChainConfig
@@ -100,6 +109,7 @@ var diffForks = func() []struct {
 		{"IoTeXPreGreenland", iotexPreGreenland, false},
 		{"London", params.TestChainConfig, false},
 		{"Merged", params.MergedTestChainConfig, true},
+		{"BogotaOnly", &bogotaOnly, true},
 		{"Amsterdam", &ams, true},
 	}
 }()

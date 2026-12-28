@@ -137,6 +137,9 @@ type StateDB struct {
 	// Transient storage
 	transientStorage transientStorage
 
+	// EIP-7851 pending delegations recorded by SETSELFDELEGATE, keyed by account.
+	pendingDelegations map[common.Address]common.Address
+
 	// Journal of state modifications. This is the backbone of
 	// Snapshot and RevertToSnapshot.
 	journal *journal
@@ -577,6 +580,64 @@ func (s *StateDB) GetTransientState(addr common.Address, key common.Hash) common
 	return s.transientStorage.Get(addr, key)
 }
 
+// ClearTransientStorage discards all EIP-1153 transient storage (used between
+// EIP-8141 frames).
+func (s *StateDB) ClearTransientStorage() {
+	s.transientStorage = newTransientStorage()
+}
+
+// GetPendingDelegation returns the pending EIP-7851 delegation target for addr,
+// or zero if none is scheduled.
+func (s *StateDB) GetPendingDelegation(addr common.Address) common.Address {
+	return s.pendingDelegations[addr]
+}
+
+// SetPendingDelegation schedules an EIP-7851 delegation for addr, journaled for revert.
+func (s *StateDB) SetPendingDelegation(addr, target common.Address) {
+	prev := s.pendingDelegations[addr]
+	if prev == target {
+		return
+	}
+	s.journal.pendingDelegationChange(addr, prev)
+	s.setPendingDelegation(addr, target)
+}
+
+func (s *StateDB) setPendingDelegation(addr, target common.Address) {
+	if target == (common.Address{}) {
+		delete(s.pendingDelegations, addr)
+		return
+	}
+	if s.pendingDelegations == nil {
+		s.pendingDelegations = make(map[common.Address]common.Address)
+	}
+	s.pendingDelegations[addr] = target
+}
+
+// ApplyPendingDelegations writes all pending EIP-7851 delegations in deterministic
+// address order and clears the pending map.
+func (s *StateDB) ApplyPendingDelegations() {
+	s.applyPendingDelegations(s.SetCode)
+}
+
+func (s *StateDB) applyPendingDelegations(setCode func(common.Address, []byte, tracing.CodeChangeReason) []byte) {
+	if len(s.pendingDelegations) == 0 {
+		return
+	}
+	addrs := make([]common.Address, 0, len(s.pendingDelegations))
+	for addr := range s.pendingDelegations {
+		addrs = append(addrs, addr)
+	}
+	slices.SortFunc(addrs, common.Address.Cmp)
+	for _, addr := range addrs {
+		target := s.pendingDelegations[addr]
+		code := types.AddressToEIP7851Delegation(target)
+		if !bytes.Equal(s.GetCode(addr), code) {
+			setCode(addr, code, tracing.CodeChangeAuthorization)
+		}
+		s.SetPendingDelegation(addr, common.Address{})
+	}
+}
+
 //
 // Setting, updating & deleting state object methods.
 //
@@ -722,9 +783,10 @@ func (s *StateDB) Copy() *StateDB {
 		// in the middle of a transaction. However, it doesn't cost us much to copy
 		// empty lists, so we do it anyway to not blow up if we ever decide copy them
 		// in the middle of a transaction.
-		accessList:       s.accessList.Copy(),
-		transientStorage: s.transientStorage.Copy(),
-		journal:          s.journal.copy(),
+		accessList:         s.accessList.Copy(),
+		transientStorage:   s.transientStorage.Copy(),
+		pendingDelegations: maps.Clone(s.pendingDelegations),
+		journal:            s.journal.copy(),
 	}
 	if s.trie != nil {
 		state.trie = mustCopyTrie(s.trie)
@@ -1541,12 +1603,12 @@ func (s *StateDB) Prepare(rules params.Rules, sender, coinbase common.Address, d
 			al.AddAddress(coinbase)
 		}
 	}
-	// Reset transient storage at the beginning of transaction execution
+	// Reset transient storage and pending EIP-7851 delegations at the beginning of transaction execution
 	s.transientStorage = newTransientStorage()
-
 	if rules.IsAmsterdam {
 		s.stateAccessList = bal.NewConstructionBlockAccessList()
 	}
+	s.pendingDelegations = nil
 }
 
 // AddAddressToAccessList adds the given address to the access list

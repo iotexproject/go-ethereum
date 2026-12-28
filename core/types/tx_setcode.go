@@ -30,21 +30,57 @@ import (
 	"github.com/holiman/uint256"
 )
 
+// DelegationPrefixLength denotes the length of a delegation indicator prefix.
+const DelegationPrefixLength = 3
+
 // DelegationPrefix is used by code to denote the account is delegating to
-// another account.
+// another account (EIP-7702).
 var DelegationPrefix = []byte{0xef, 0x01, 0x00}
 
-// ParseDelegation tries to parse the address from a delegation slice.
+// EIP7702DelegationPrefix is an alias for DelegationPrefix.
+var EIP7702DelegationPrefix = DelegationPrefix
+
+// EIP7851DelegationPrefix denotes a permanent delegation whose account can no
+// longer be authorized by its ECDSA key (EIP-7851).
+var EIP7851DelegationPrefix = []byte{0xef, 0x01, 0x01}
+
+// ParseDelegation tries to parse an EIP-7702 delegation address from b.
 func ParseDelegation(b []byte) (common.Address, bool) {
-	if len(b) != 23 || !bytes.HasPrefix(b, DelegationPrefix) {
-		return common.Address{}, false
-	}
-	return common.BytesToAddress(b[len(DelegationPrefix):]), true
+	return ParseDelegationForFork(b, false)
 }
 
-// AddressToDelegation adds the delegation prefix to the specified address.
+// ParseDelegationForFork parses EIP-7702 indicators and also accepts EIP-7851
+// indicators when Bogota (Hegotá PQ) is active.
+func ParseDelegationForFork(b []byte, isBogota bool) (common.Address, bool) {
+	if len(b) != 23 || !(bytes.HasPrefix(b, EIP7702DelegationPrefix) || (isBogota && bytes.HasPrefix(b, EIP7851DelegationPrefix))) {
+		return common.Address{}, false
+	}
+	return common.BytesToAddress(b[DelegationPrefixLength:]), true
+}
+
+// IsEIP7702Delegation reports whether b is an EIP-7702 delegation (not EIP-7851).
+func IsEIP7702Delegation(b []byte) bool {
+	return len(b) == 23 && bytes.HasPrefix(b, EIP7702DelegationPrefix)
+}
+
+// IsEIP7851Delegation reports whether b is an EIP-7851 permanent delegation.
+func IsEIP7851Delegation(b []byte) bool {
+	return len(b) == 23 && bytes.HasPrefix(b, EIP7851DelegationPrefix)
+}
+
+// AddressToDelegation adds the EIP-7702 delegation prefix to the specified address.
 func AddressToDelegation(addr common.Address) []byte {
-	return append(DelegationPrefix, addr.Bytes()...)
+	return AddressToEIP7702Delegation(addr)
+}
+
+// AddressToEIP7702Delegation adds the EIP-7702 delegation prefix to addr.
+func AddressToEIP7702Delegation(addr common.Address) []byte {
+	return append(bytes.Clone(EIP7702DelegationPrefix), addr.Bytes()...)
+}
+
+// AddressToEIP7851Delegation adds the EIP-7851 permanent delegation prefix to addr.
+func AddressToEIP7851Delegation(addr common.Address) []byte {
+	return append(bytes.Clone(EIP7851DelegationPrefix), addr.Bytes()...)
 }
 
 // SetCodeTx implements the EIP-7702 transaction type which temporarily installs

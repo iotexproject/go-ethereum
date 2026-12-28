@@ -133,9 +133,10 @@ func (evm *EVM) Run(contract *Contract, input []byte, readOnly bool) (ret []byte
 	// schedules such as IoTeX pre-Greenland (Constantinople active while
 	// Byzantium is not, where constantinopleInstructionSet enables Byzantium
 	// opcodes like RETURNDATASIZE). Those configs run the table loop, as do
-	// tracing and the differential test via forceTableLoop.
+	// tracing, EIP-8141 pure context, and the differential test via forceTableLoop.
 	if evm.forceTableLoop || len(evm.Config.ExtraEips) > 0 || evm.Config.Tracer != nil ||
-		(evm.chainRules.IsConstantinople && !evm.chainRules.IsByzantium) {
+		(evm.chainRules.IsConstantinople && !evm.chainRules.IsByzantium) ||
+		evm.TxContext.FrameContext.InPureContext() {
 		return evm.execTraced(scope)
 	}
 	return evm.execUntraced(scope)
@@ -195,9 +196,15 @@ func (evm *EVM) execTraced(scope *ScopeContext) (ret []byte, err error) {
 		// Get the operation from the jump table and validate the stack to ensure there are
 		// enough stack items available to perform the operation.
 		op = contract.GetOp(pc)
-		operation := jumpTable[op]
+		table := jumpTable
+		if evm.TxContext.FrameContext.InPureContext() {
+			if evm.pureTable == nil {
+				evm.pureTable = newPureInstructionSet(jumpTable)
+			}
+			table = evm.pureTable
+		}
+		operation := table[op]
 		execCost := operation.constantGas
-
 		// Validate stack
 		if sLen := stack.len(); sLen < operation.minStack {
 			return nil, &ErrStackUnderflow{stackLen: sLen, required: operation.minStack}
@@ -293,6 +300,9 @@ func computeMemorySize(memFn memorySizeFunc, stack *Stack) (uint64, error) {
 func (contract *Contract) chargeDynamicGas(dynFn gasFunc, evm *EVM, stack *Stack, mem *Memory, memorySize uint64) (GasCosts, error) {
 	dynamicCost, gerr := dynFn(evm, contract, stack, mem, memorySize)
 	if gerr != nil {
+		if gerr == ErrInvalidInPureContext {
+			return dynamicCost, gerr
+		}
 		return dynamicCost, fmt.Errorf("%w: %v", ErrOutOfGas, gerr)
 	}
 	// A execution-only deduction when there is no state gas, otherwise the full

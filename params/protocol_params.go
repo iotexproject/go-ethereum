@@ -162,6 +162,20 @@ const (
 	MaxCodeSizeAmsterdam     = 65536                    // Maximum bytecode to permit for a contract post Amsterdam
 	MaxInitCodeSizeAmsterdam = 2 * MaxCodeSizeAmsterdam // Maximum initcode to permit in a creation transaction and create instructions post Amsterdam
 
+	// EIP-8141 Frame Transaction constants (Hegotá / Bogota).
+	FrameTxIntrinsicGas            uint64 = 12000 // Base intrinsic cost of an EIP-8141 frame transaction.
+	FrameTxPerFrameGas             uint64 = 475   // Fixed cost per frame in an EIP-8141 frame transaction.
+	FrameTxFloorGasPerByte         uint64 = 64    // Calldata floor cost per encoded PROOF frame byte.
+	FrameTxNonProofFloorGasPerByte uint64 = 250   // Calldata floor cost per encoded non-PROOF frame byte (IoTeX floor parity).
+	FrameTxMaxFrames                      = 64    // Maximum number of frames in an EIP-8141 frame transaction.
+	FrameTxExpiryDataLen                  = 8     // Required calldata length of an expiry verifier frame.
+	FrameTxClaimLength                    = 64    // Length of the claim, key(32) || msg(32), leading a PROOF frame's data.
+	Secp256k1VerifierGas           uint64 = 3000  // Gas charged by SECP256K1_VERIFIER protocol verifier.
+	ColdAccountAccessBogota        uint64 = 3000  // Cold account access cost under EIP-8151 / EIP-8141.
+	WarmAccountAccessBogota        uint64 = 100   // Warm account access cost under EIP-8151 / EIP-8141.
+	SetSelfDelegateWriteGas        uint64 = 9000  // EIP-7851 charge for changing the delegation indicator.
+	EcrecoverGasEIP8151            uint64 = 2800  // EIP-8151 base gas for ECRECOVER before code lookup.
+
 	// Precompiled contract gas prices
 
 	EcrecoverGas        uint64 = 3000 // Elliptic curve sender recovery gas price
@@ -226,6 +240,14 @@ const (
 	AuthorizationCreationSize = 23
 	CostPerStateByte          = 1530
 	SystemMaxSStoresPerCall   = 16
+)
+
+// EIP-8141 canonical addresses (Hegotá / Bogota devnet-0).
+var (
+	FrameTxEntryPoint         = common.HexToAddress("0x00000000000000000000000000000000000000aa")
+	Secp256k1VerifierAddress  = common.HexToAddress("0x81a1")
+	FrameTxExpiryVerifier     = common.HexToAddress("0x81413f0cF12e9b6a49B1D0439E081c577D57FfFf")
+	FrameTxExpiryVerifierCode = common.FromHex("0x60083614600a575f5ffd5b5f3560c01c4211601657005b5f5ffd")
 )
 
 // Bls12381G1MultiExpDiscountTable is the gas discount table for BLS12-381 G1 multi exponentiation operation

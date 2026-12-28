@@ -37,6 +37,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/bitutil"
 	"github.com/ethereum/go-ethereum/core/tracing"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/crypto/blake2b"
 	"github.com/ethereum/go-ethereum/crypto/bn256"
@@ -152,6 +153,11 @@ var PrecompiledContractsPrague = PrecompiledContracts{
 	common.BytesToAddress([]byte{128, 2}): &scryptHash{},
 }
 
+// PrecompiledContractsBogota contains the precompiled contracts active in
+// Bogota (Hegotá PQ): EIP-8151 restricted ECRECOVER at 0x01 and claim-only
+// guard at the EIP-8141 secp256k1 protocol verifier address.
+var PrecompiledContractsBogota PrecompiledContracts
+
 var PrecompiledContractsBLS = PrecompiledContractsPrague
 
 // PrecompiledContractsOsaka contains the set of pre-compiled Ethereum
@@ -188,7 +194,11 @@ var PrecompiledContractsP256Verify = PrecompiledContracts{
 }
 
 var (
-	PrecompiledAddressesOsaka     []common.Address
+	PrecompiledContractsOsakaBogota PrecompiledContracts
+
+	PrecompiledAddressesBogota      []common.Address
+	PrecompiledAddressesOsakaBogota []common.Address
+	PrecompiledAddressesOsaka       []common.Address
 	PrecompiledAddressesPrague    []common.Address
 	PrecompiledAddressesCancun    []common.Address
 	PrecompiledAddressesBerlin    []common.Address
@@ -220,6 +230,25 @@ func init() {
 	}
 	for k := range PrecompiledContractsOsaka {
 		PrecompiledAddressesOsaka = append(PrecompiledAddressesOsaka, k)
+	}
+	PrecompiledContractsBogota = maps.Clone(PrecompiledContractsPrague)
+	PrecompiledContractsBogota[common.BytesToAddress([]byte{0x01})] = &ecrecover8151{}
+	PrecompiledContractsBogota[params.Secp256k1VerifierAddress] = claimOnly{}
+	for k := range PrecompiledContractsBogota {
+		// 0x81a1 is a protocol PROOF verifier, not a pre-warmed EIP-2929 precompile.
+		if k == params.Secp256k1VerifierAddress {
+			continue
+		}
+		PrecompiledAddressesBogota = append(PrecompiledAddressesBogota, k)
+	}
+	PrecompiledContractsOsakaBogota = maps.Clone(PrecompiledContractsOsaka)
+	PrecompiledContractsOsakaBogota[common.BytesToAddress([]byte{0x01})] = &ecrecover8151{}
+	PrecompiledContractsOsakaBogota[params.Secp256k1VerifierAddress] = claimOnly{}
+	for k := range PrecompiledContractsOsakaBogota {
+		if k == params.Secp256k1VerifierAddress {
+			continue
+		}
+		PrecompiledAddressesOsakaBogota = append(PrecompiledAddressesOsakaBogota, k)
 	}
 
 	bytesTy, err := abi.NewType("bytes", "", nil)
@@ -279,8 +308,10 @@ func init() {
 // precompile result cache, forks reusing a set share its cache entries.
 func activePrecompiledContracts(rules params.Rules) *PrecompiledContracts {
 	switch {
+	case rules.IsBogota && rules.IsOsaka:
+		return &PrecompiledContractsOsakaBogota
 	case rules.IsBogota:
-		return &PrecompiledContractsOsaka
+		return &PrecompiledContractsBogota
 	case rules.IsOsaka:
 		return &PrecompiledContractsOsaka
 	case rules.IsPrague:
@@ -306,8 +337,10 @@ func ActivePrecompiledContracts(rules params.Rules) PrecompiledContracts {
 // ActivePrecompiles returns the precompile addresses enabled with the current configuration.
 func ActivePrecompiles(rules params.Rules) []common.Address {
 	switch {
+	case rules.IsBogota && rules.IsOsaka:
+		return PrecompiledAddressesOsakaBogota
 	case rules.IsBogota:
-		return PrecompiledAddressesOsaka
+		return PrecompiledAddressesBogota
 	case rules.IsOsaka:
 		return PrecompiledAddressesOsaka
 	case rules.IsPrague:
@@ -323,6 +356,12 @@ func ActivePrecompiles(rules params.Rules) []common.Address {
 	default:
 		return PrecompiledAddressesHomestead
 	}
+}
+
+// statefulPrecompile is an optional extension for precompiles that read state
+// after pure execution (e.g., EIP-8151 ECRECOVER).
+type statefulPrecompile interface {
+	runWithState(stateDB StateDB, input, recovered []byte, gas GasBudget, logger *tracing.Hooks) ([]byte, GasBudget, error)
 }
 
 // RunPrecompiledContract runs and evaluates the output of a precompiled contract.
@@ -361,7 +400,59 @@ func RunPrecompiledContract(stateDB StateDB, p PrecompiledContract, address comm
 		}
 	}
 	output, err := p.Run(input)
-	return output, gas, err
+	if err != nil {
+		return output, gas, err
+	}
+	if sp, ok := p.(statefulPrecompile); ok && stateDB != nil {
+		return sp.runWithState(stateDB, input, output, gas, logger)
+	}
+	return output, gas, nil
+}
+
+var ecRecoverVouchPrefix = crypto.Keccak256Hash([]byte("EIP-8151 vouch"))
+
+// ecrecover8151 implements EIP-8151 (pinned commit aa898f9d7fb96663cb153d90f97319749a0bffa0):
+// account-code restricted ECRECOVER with EIP-1153 transient-storage vouching
+// and cold/warm signer code lookup gas (2,800 base + 3,000 cold / 100 warm + 100 vouch).
+type ecrecover8151 struct{ ecrecover }
+
+func (c *ecrecover8151) RequiredGas(input []byte) uint64 {
+	return params.EcrecoverGasEIP8151
+}
+
+// Cacheable returns false because ecrecover8151 depends on signer account code
+// and transient-storage vouches, not solely on input bytes.
+func (c *ecrecover8151) Cacheable() bool { return false }
+
+func (c *ecrecover8151) runWithState(stateDB StateDB, input, recovered []byte, gas GasBudget, logger *tracing.Hooks) ([]byte, GasBudget, error) {
+	if len(recovered) == 0 {
+		return nil, gas, nil
+	}
+	addr := common.BytesToAddress(recovered)
+	accessCost := params.ColdAccountAccessBogota
+	if stateDB.AddressInAccessList(addr) {
+		accessCost = params.WarmAccountAccessBogota
+	}
+	accessCost += params.WarmAccountAccessBogota
+	prior, ok := gas.ChargeExecution(accessCost)
+	if !ok {
+		return nil, gas, ErrOutOfGas
+	}
+	if logger.HasGasHook() {
+		logger.EmitGasChange(prior.AsTracing(), gas.AsTracing(), tracing.GasChangeCallPrecompiledContract)
+	}
+	stateDB.AddAddressToAccessList(addr)
+
+	code := stateDB.GetCode(addr)
+	if len(code) != 0 && !types.IsEIP7702Delegation(code) {
+		var words [128]byte
+		copy(words[:], input)
+		slot := crypto.Keccak256Hash(ecRecoverVouchPrefix[:], words[:])
+		if stateDB.GetTransientState(addr, slot) == (common.Hash{}) {
+			return nil, gas, nil
+		}
+	}
+	return recovered, gas, nil
 }
 
 // ecrecover implemented as a native contract.
