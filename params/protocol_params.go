@@ -171,8 +171,8 @@ const (
 	FrameTxExpiryDataLen                  = 8     // Required calldata length of an expiry verifier frame.
 	FrameTxClaimLength                    = 64    // Length of the claim, key(32) || msg(32), leading a PROOF frame's data.
 	Secp256k1VerifierGas           uint64 = 3000  // Gas charged by SECP256K1_VERIFIER protocol verifier.
-	ColdAccountAccessBogota        uint64 = 3000  // Cold account access cost under EIP-8151 / EIP-8141.
-	WarmAccountAccessBogota        uint64 = 100   // Warm account access cost under EIP-8151 / EIP-8141.
+	ColdAccountAccessBogota        uint64 = 3000  // Cold signer account access cost in ECRECOVER under EIP-8151.
+	WarmAccountAccessBogota        uint64 = 100   // Warm signer account access cost in ECRECOVER under EIP-8151.
 	SetSelfDelegateWriteGas        uint64 = 9000  // EIP-7851 charge for changing the delegation indicator.
 	EcrecoverGasEIP8151            uint64 = 2800  // EIP-8151 base gas for ECRECOVER before code lookup.
 

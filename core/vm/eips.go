@@ -528,7 +528,7 @@ func enable8141(jt *JumpTable) {
 	jt[APPROVE] = &operation{
 		execute:     opApprove,
 		constantGas: 0,
-		dynamicGas:  gasReturn,
+		dynamicGas:  gasApprove,
 		minStack:    minStack(3, 0),
 		maxStack:    maxStack(3, 0),
 		memorySize:  memoryReturn,

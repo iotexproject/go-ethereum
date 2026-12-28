@@ -98,6 +98,8 @@ var (
 func gasSStore(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memorySize uint64) (GasCosts, error) {
 	// IoTeX: before Okhotsk (Berlin), defer readOnly write-protection to opSstore
 	// so dynamicGas refund updates follow the pre-v1.17 order on historical blocks.
+	// Checking GreenlandBlock != nil suffices because Berlin replaces this gas
+	// function with gasSStoreEIP2929 in enable2929.
 	if evm.readOnly && (evm.chainConfig == nil || evm.chainConfig.GreenlandBlock == nil) {
 		return GasCosts{}, ErrWriteProtection
 	}
@@ -187,6 +189,8 @@ func gasSStore(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memorySi
 func gasSStoreEIP2200(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memorySize uint64) (GasCosts, error) {
 	// IoTeX: before Okhotsk (Berlin), defer readOnly write-protection to opSstore
 	// so dynamicGas refund updates follow the pre-v1.17 order on historical blocks.
+	// Checking GreenlandBlock != nil suffices because Berlin replaces this gas
+	// function with gasSStoreEIP2929 in enable2929.
 	if evm.readOnly && (evm.chainConfig == nil || evm.chainConfig.GreenlandBlock == nil) {
 		return GasCosts{}, ErrWriteProtection
 	}
@@ -531,6 +535,8 @@ func gasStaticCallIntrinsic(evm *EVM, contract *Contract, stack *Stack, mem *Mem
 func gasSelfdestruct(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memorySize uint64) (GasCosts, error) {
 	// IoTeX: before Okhotsk (Berlin), defer readOnly write-protection to opSelfdestruct
 	// so dynamicGas refund updates follow the pre-v1.17 order on historical blocks.
+	// Checking GreenlandBlock != nil suffices because Berlin replaces this gas
+	// function with gasSelfdestructEIP2929 in enable2929.
 	if evm.readOnly && (evm.chainConfig == nil || evm.chainConfig.GreenlandBlock == nil) {
 		return GasCosts{}, ErrWriteProtection
 	}

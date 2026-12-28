@@ -173,3 +173,43 @@ func TestHooks_OnCodeChangeV2(t *testing.T) {
 		}
 	}
 }
+
+func TestHookedStateDB_GetStorageRootAndGetLogs(t *testing.T) {
+	inner, err := New(types.EmptyRootHash, NewDatabaseForTesting())
+	if err != nil {
+		t.Fatal(err)
+	}
+	txHash := common.HexToHash("0xdeadbeef")
+	inner.SetTxContext(txHash, 0, 0)
+
+	sdb := NewHookedState(inner, &tracing.Hooks{})
+	addr := common.HexToAddress("0x000000000000000000000000000000000000aaaa")
+
+	// Empty account storage root
+	if got, want := sdb.GetStorageRoot(addr), inner.GetStorageRoot(addr); got != want {
+		t.Fatalf("empty GetStorageRoot = %s, want %s", got.Hex(), want.Hex())
+	}
+
+	// Populate storage and commit intermediate root so storage trie root is non-empty
+	sdb.CreateAccount(addr)
+	sdb.SetState(addr, common.HexToHash("0x01"), common.HexToHash("0x42"))
+	sdb.AddLog(&types.Log{
+		Address: addr,
+		Topics:  []common.Hash{common.HexToHash("0x1234")},
+		Data:    []byte{0xca, 0xfe},
+	})
+	inner.IntermediateRoot(params.Rules{})
+
+	root := sdb.GetStorageRoot(addr)
+	if root == (common.Hash{}) || root == types.EmptyRootHash {
+		t.Fatalf("expected non-empty storage root after SetState+IntermediateRoot, got %s", root.Hex())
+	}
+	if want := inner.GetStorageRoot(addr); root != want {
+		t.Fatalf("hooked GetStorageRoot = %s, want inner %s", root.Hex(), want.Hex())
+	}
+
+	logs := sdb.GetLogs(txHash, 7, common.HexToHash("0xb10c"), 1700000000)
+	if len(logs) != 1 || logs[0].Address != addr || len(logs[0].Topics) != 1 || logs[0].Topics[0] != common.HexToHash("0x1234") {
+		t.Fatalf("unexpected GetLogs output from hookedStateDB: %+v", logs)
+	}
+}

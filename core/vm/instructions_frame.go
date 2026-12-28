@@ -55,10 +55,10 @@ type FrameContext struct {
 	Claims               map[types.Claim]struct{}
 	CurrentFrame         int
 	Receipts             []types.FrameReceipt
-	SenderApproved     bool
-	Payer              *common.Address
-	SkipNonceIncrement bool // true in ExecuteFramePrefix when checking a future queued nonce
-	ReadsBlockEnv      bool // true if any frame read a block-env or GASPRICE opcode
+	SenderApproved       bool
+	Payer                *common.Address
+	SkipNonceIncrement   bool // true in ExecuteFramePrefix when checking a future queued nonce
+	ReadsBlockEnv        bool // true if any frame read a block-env or GASPRICE opcode
 }
 
 func (evm *EVM) noteBlockEnvRead() {
@@ -150,6 +150,59 @@ func FrameApprove(statedb StateDB, fc *FrameContext, scope uint64) error {
 	}
 	fc.SenderApproved, fc.Payer = approved, payer
 	return nil
+}
+
+// approveCreatesEmptySender reports whether an APPROVE with scopeVal will pass
+// frame-scope preconditions and create an EIP-161-empty sender account by
+// incrementing its nonce from 0 to 1 (pre-EIP-8037).
+func approveCreatesEmptySender(evm *EVM, fc *FrameContext, callerAddr common.Address, scopeVal uint64) bool {
+	if evm.chainRules.IsAmsterdam || fc == nil || fc.SkipNonceIncrement {
+		return false
+	}
+	if scopeVal&types.ApprovePayment == 0 {
+		return false
+	}
+	if callerAddr != fc.CurrentTarget() {
+		return false
+	}
+	frame := &fc.Frames[fc.CurrentFrame]
+	allowed := frame.Flags & types.ApproveScopeMask
+	if scopeVal == 0 || scopeVal&^allowed != 0 {
+		return false
+	}
+	approved := fc.SenderApproved
+	if scopeVal&types.ApproveExecution != 0 {
+		if approved || callerAddr != fc.Sender {
+			return false
+		}
+		approved = true
+	}
+	if fc.Payer != nil || !approved {
+		return false
+	}
+	return evm.StateDB.Empty(fc.Sender)
+}
+
+func gasApprove(evm *EVM, contract *Contract, stack *Stack, mem *Memory, memorySize uint64) (GasCosts, error) {
+	costs, err := gasReturn(evm, contract, stack, mem, memorySize)
+	if err != nil {
+		return GasCosts{}, err
+	}
+	fc := evm.TxContext.FrameContext
+	if fc == nil {
+		return costs, nil
+	}
+	if evm.readOnly && fc.Frames[fc.CurrentFrame].Mode != types.ModeVerify {
+		return costs, nil
+	}
+	scopeVal, overflow := stack.back(2).Uint64WithOverflow()
+	if !overflow && approveCreatesEmptySender(evm, fc, contract.Address(), scopeVal) {
+		if stdmath.MaxUint64-costs.ExecutionGas < params.CallNewAccountGas {
+			return GasCosts{}, ErrGasUintOverflow
+		}
+		costs.ExecutionGas += params.CallNewAccountGas
+	}
+	return costs, nil
 }
 
 func opApprove(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, error) {

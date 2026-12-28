@@ -188,8 +188,10 @@ func TestIoTeXPreOkhotskStaticCallRefund(t *testing.T) {
 		height     uint64
 		preOkhotsk bool
 	}{
+		{"PreGreenland_Bering", iotexGreenlandHeight - 1, true},
 		{"Greenland_Petersburg", iotexGreenlandHeight, true},
 		{"Iceland_Istanbul", iotexIcelandHeight, true},
+		{"PreOkhotsk_Boundary", iotexOkhotskHeight - 1, true},
 		{"Okhotsk_London", iotexOkhotskHeight, false},
 	}
 
@@ -272,41 +274,43 @@ func TestIoTeXPreOkhotskStaticCallRefund(t *testing.T) {
 				}
 			})
 
-			t.Run(h.name+"/"+mode+"/SELFDESTRUCT_OOG", func(t *testing.T) {
-				base := newIoTeXTestStateDB(t)
-				base.CreateAccount(target)
-				base.SetCode(target, selfdestructCode, tracing.CodeChangeUnspecified)
-				base.AddBalance(target, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
-				base.IntermediateRoot(params.Rules{})
-				var sdb StateDB = base
-				if h.preOkhotsk {
-					sdb = &preOkhotskRefundStateDB{StateDB: base}
-				}
+			if h.height >= iotexGreenlandHeight {
+				t.Run(h.name+"/"+mode+"/SELFDESTRUCT_OOG", func(t *testing.T) {
+					base := newIoTeXTestStateDB(t)
+					base.CreateAccount(target)
+					base.SetCode(target, selfdestructCode, tracing.CodeChangeUnspecified)
+					base.AddBalance(target, uint256.NewInt(1), tracing.BalanceChangeUnspecified)
+					base.IntermediateRoot(params.Rules{})
+					var sdb StateDB = base
+					if h.preOkhotsk {
+						sdb = &preOkhotskRefundStateDB{StateDB: base}
+					}
 
-				evm := newIoTeXTestEVM(cfg, sdb, h.height, 0)
-				evm.forceTableLoop = forceTable
+					evm := newIoTeXTestEVM(cfg, sdb, h.height, 0)
+					evm.forceTableLoop = forceTable
 
-				// Gas 10_000: > SelfdestructGasEIP150 (5000), < 5000 + CreateBySelfdestructGas (25000).
-				_, _, err := evm.StaticCall(caller, target, nil, NewGasBudget(10_000, 0))
-				if err == nil {
-					t.Fatalf("expected StaticCall to fail")
-				}
-				if h.preOkhotsk {
-					if !errors.Is(err, ErrOutOfGas) {
-						t.Fatalf("pre-Okhotsk SELFDESTRUCT OOG: err = %v, want ErrOutOfGas", err)
+					// Gas 10_000: > SelfdestructGasEIP150 (5000), < 5000 + CreateBySelfdestructGas (25000).
+					_, _, err := evm.StaticCall(caller, target, nil, NewGasBudget(10_000, 0))
+					if err == nil {
+						t.Fatalf("expected StaticCall to fail")
 					}
-					if got := sdb.GetRefund(); got != params.SelfdestructRefundGas {
-						t.Fatalf("pre-Okhotsk SELFDESTRUCT OOG: refund = %d, want %d", got, params.SelfdestructRefundGas)
+					if h.preOkhotsk {
+						if !errors.Is(err, ErrOutOfGas) {
+							t.Fatalf("pre-Okhotsk SELFDESTRUCT OOG: err = %v, want ErrOutOfGas", err)
+						}
+						if got := sdb.GetRefund(); got != params.SelfdestructRefundGas {
+							t.Fatalf("pre-Okhotsk SELFDESTRUCT OOG: refund = %d, want %d", got, params.SelfdestructRefundGas)
+						}
+						if evm.TxContext.DeltaRefundByDynamicGas != 0 {
+							t.Fatalf("pre-Okhotsk SELFDESTRUCT OOG: DeltaRefundByDynamicGas = %d, want 0", evm.TxContext.DeltaRefundByDynamicGas)
+						}
+					} else {
+						if got := sdb.GetRefund(); got != 0 {
+							t.Fatalf("post-Okhotsk SELFDESTRUCT OOG: refund = %d, want 0", got)
+						}
 					}
-					if evm.TxContext.DeltaRefundByDynamicGas != 0 {
-						t.Fatalf("pre-Okhotsk SELFDESTRUCT OOG: DeltaRefundByDynamicGas = %d, want 0", evm.TxContext.DeltaRefundByDynamicGas)
-					}
-				} else {
-					if got := sdb.GetRefund(); got != 0 {
-						t.Fatalf("post-Okhotsk SELFDESTRUCT OOG: refund = %d, want 0", got)
-					}
-				}
-			})
+				})
+			}
 
 			t.Run(h.name+"/"+mode+"/SELFDESTRUCT_SufficientGas", func(t *testing.T) {
 				base := newIoTeXTestStateDB(t)

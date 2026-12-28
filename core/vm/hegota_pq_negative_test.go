@@ -437,8 +437,18 @@ func TestEIP8141NegativeAuthFeesForkGateAndRevert(t *testing.T) {
 
 type strictNonceStateDB struct {
 	vm.StateDB
-	t *testing.T
+	pds vm.PendingDelegationStateDB
+	t   *testing.T
 }
+
+func (s *strictNonceStateDB) GetPendingDelegation(addr common.Address) common.Address {
+	return s.pds.GetPendingDelegation(addr)
+}
+func (s *strictNonceStateDB) SetPendingDelegation(addr, target common.Address) {
+	s.pds.SetPendingDelegation(addr, target)
+}
+func (s *strictNonceStateDB) ApplyPendingDelegations() { s.pds.ApplyPendingDelegations() }
+func (s *strictNonceStateDB) ClearTransientStorage()   { s.pds.ClearTransientStorage() }
 
 func (s *strictNonceStateDB) SetNonce(addr common.Address, nonce uint64, reason tracing.NonceChangeReason) {
 	if cur := s.StateDB.GetNonce(addr); nonce != cur+1 {
@@ -524,7 +534,7 @@ func TestEIP8141ExecuteFramePrefix(t *testing.T) {
 	futureTx := *ftx
 	futureTx.Nonce = 2
 	exp := uint64(2)
-	strictEVM := vm.NewEVM(evm.Context, &strictNonceStateDB{StateDB: db, t: t}, evm.ChainConfig(), vm.Config{})
+	strictEVM := vm.NewEVM(evm.Context, &strictNonceStateDB{StateDB: db, pds: db, t: t}, evm.ChainConfig(), vm.Config{})
 	if _, err := vm.ExecuteFramePrefix(strictEVM, &futureTx, precompiles, vm.FrameExecConfig{
 		MaxPrefixGas:  500_000,
 		ExpectedNonce: &exp,
