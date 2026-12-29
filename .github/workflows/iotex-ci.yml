@@ -12,6 +12,9 @@ on:
       - osaka
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -32,7 +35,7 @@ jobs:
           cache: true
 
       - name: Vet
-        run: go vet ./params/... ./crypto/... ./core/types/... ./core/state/... ./core/vm/... ./eth/tracers/... ./core
+        run: go vet ./params/... ./crypto/... ./core/types/... ./core/state/... ./core/vm/... ./eth/tracers/... ./core ./internal/ethapi/... ./cmd/evm/...
 
       - name: Test
-        run: go test -p 4 -count=1 ./params/... ./crypto/... ./core/types/... ./core/state/... ./core/vm/... ./eth/tracers/native/... ./eth/tracers/internal/tracetest/... ./core
+        run: go test -p 4 -count=1 ./params/... ./crypto/... ./core/types/... ./core/state/... ./core/vm/... ./eth/tracers/native/... ./eth/tracers/internal/tracetest/... ./core ./internal/ethapi/... ./cmd/evm/...

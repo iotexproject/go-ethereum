@@ -784,6 +784,14 @@ func init() {
 	binaryTree := *Forks["Amsterdam"]
 	binaryTree.PBTTime = u64(0)
 	Forks["BinaryTree"] = &binaryTree
+
+	// Standard Ethereum test forks activate EIP-1014 CREATE2 word-hashing gas
+	// alongside Constantinople (mirroring MainnetChainConfig and TestChainConfig).
+	for _, cfg := range Forks {
+		if cfg.ConstantinopleBlock != nil && cfg.BeringBlock == nil {
+			cfg.BeringBlock = new(big.Int).Set(cfg.ConstantinopleBlock)
+		}
+	}
 }
 
 // AvailableForks returns the set of defined fork names

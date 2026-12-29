@@ -253,6 +253,10 @@ func ExecuteFrameTx(evm *EVM, tx *types.FrameTx, precompiles []common.Address, c
 	if !evm.chainRules.IsBogota {
 		return nil, fmt.Errorf("%w: EIP-8141 not active", ErrFrameTxInvalidExecution)
 	}
+	pds, ok := evm.StateDB.(PendingDelegationStateDB)
+	if !ok {
+		return nil, fmt.Errorf("%w: StateDB does not implement PendingDelegationStateDB", ErrFrameTxInvalidExecution)
+	}
 	if err := tx.ValidateStatic(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrFrameTxInvalid, err)
 	}
@@ -347,7 +351,6 @@ func ExecuteFrameTx(evm *EVM, tx *types.FrameTx, precompiles []common.Address, c
 	evm.TxContext.BlobHashes = tx.BlobVersionedHashes
 	evm.TxContext.FrameContext = frameCtx
 
-	pds, _ := evm.StateDB.(PendingDelegationStateDB)
 	logReader, hasLogReader := evm.StateDB.(logReaderStateDB)
 	var logOffsets []int
 	if hasLogReader && cfg.TxHash != (common.Hash{}) {
@@ -392,9 +395,7 @@ func ExecuteFrameTx(evm *EVM, tx *types.FrameTx, precompiles []common.Address, c
 			caller = tx.Sender
 		}
 		evm.TxContext.Origin = caller
-		if pds != nil {
-			pds.ClearTransientStorage()
-		}
+		pds.ClearTransientStorage()
 
 		if frame.Mode == types.ModeProof {
 			if !verifyProofFrame(evm, frameCtx, frame, precompiles) {
@@ -425,7 +426,7 @@ func ExecuteFrameTx(evm *EVM, tx *types.FrameTx, precompiles []common.Address, c
 			if frame.Mode == types.ModeVerify {
 				return nil, fmt.Errorf("%w: VERIFY frame %d failed: %v", ErrFrameTxVerifyFailed, i, vmerr)
 			}
-		} else if pds != nil {
+		} else {
 			pds.ApplyPendingDelegations()
 		}
 		frameCtx.Receipts = append(frameCtx.Receipts, receipt)
@@ -537,6 +538,10 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 	if !evm.chainRules.IsBogota {
 		return nil, fmt.Errorf("%w: EIP-8141 not active", ErrFrameTxInvalidExecution)
 	}
+	origPDS, ok := evm.StateDB.(PendingDelegationStateDB)
+	if !ok {
+		return nil, fmt.Errorf("%w: StateDB does not implement PendingDelegationStateDB", ErrFrameTxInvalidExecution)
+	}
 	if err := tx.ValidateStatic(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrFrameTxInvalid, err)
 	}
@@ -633,11 +638,8 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 	// Wrap StateDB to record every account and storage slot read during prefix execution.
 	origStateDB := evm.StateDB
 	tracker := newReadTrackingStateDB(origStateDB)
-	var wrappedDB StateDB = tracker
-	if pds, ok := origStateDB.(PendingDelegationStateDB); ok {
-		wrappedDB = &readTrackingPendingStateDB{readTrackingStateDB: tracker, pds: pds}
-	}
-	evm.StateDB = wrappedDB
+	pds := &readTrackingPendingStateDB{readTrackingStateDB: tracker, pds: origPDS}
+	evm.StateDB = pds
 	defer func() {
 		evm.StateDB = origStateDB
 	}()
@@ -674,7 +676,6 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 	evm.TxContext.BlobHashes = tx.BlobVersionedHashes
 	evm.TxContext.FrameContext = frameCtx
 
-	pds, _ := evm.StateDB.(PendingDelegationStateDB)
 	var prefixGasUsed uint64
 
 	for i := 0; i < prefixEnd; i++ {
@@ -684,9 +685,7 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 		frame := &tx.Frames[i]
 		frameCtx.CurrentFrame = i
 		evm.TxContext.Origin = params.FrameTxEntryPoint
-		if pds != nil {
-			pds.ClearTransientStorage()
-		}
+		pds.ClearTransientStorage()
 
 		if frame.Mode == types.ModeProof {
 			if !verifyProofFrame(evm, frameCtx, frame, precompiles) {
@@ -739,7 +738,7 @@ func ExecuteFramePrefix(evm *EVM, tx *types.FrameTx, precompiles []common.Addres
 func verifyProofFrame(evm *EVM, frameCtx *FrameContext, frame *types.Frame, precompiles []common.Address) bool {
 	verifier := frame.ResolvedTarget(frameCtx.Sender)
 	if proto, ok := LookupProtocolVerifier(evm.chainRules, verifier); ok {
-		if frame.GasLimits.Execution < params.WarmAccountAccessBogota+proto.Gas {
+		if frame.GasLimits.Execution < params.WarmStorageReadCostEIP2929+proto.Gas {
 			return false
 		}
 		return proto.Verify(frame.VerifierInput(frameCtx.SigHash))
@@ -747,10 +746,10 @@ func verifyProofFrame(evm *EVM, frameCtx *FrameContext, frame *types.Frame, prec
 	if slices.Contains(precompiles, verifier) {
 		return false
 	}
-	if frame.GasLimits.Execution < params.ColdAccountAccessBogota {
+	if frame.GasLimits.Execution < params.ColdAccountAccessCostEIP2929 {
 		return false
 	}
-	budget := frame.GasLimits.Execution - params.ColdAccountAccessBogota
+	budget := frame.GasLimits.Execution - params.ColdAccountAccessCostEIP2929
 	code := evm.StateDB.GetCode(verifier)
 	if _, delegated := types.ParseDelegationForFork(code, evm.chainRules.IsBogota); delegated || len(code) == 0 {
 		return false
@@ -766,9 +765,9 @@ func executeNonProofFrame(evm *EVM, frameCtx *FrameContext, frame *types.Frame, 
 	gas := frame.GasLimits.Execution
 
 	chargeAccess := func(addr common.Address) ([]byte, bool) {
-		cost := params.ColdAccountAccessBogota
+		cost := params.ColdAccountAccessCostEIP2929
 		if evm.StateDB.AddressInAccessList(addr) {
-			cost = params.WarmAccountAccessBogota
+			cost = params.WarmStorageReadCostEIP2929
 		}
 		if gas < cost {
 			return nil, false
@@ -803,6 +802,12 @@ func executeNonProofFrame(evm *EVM, frameCtx *FrameContext, frame *types.Frame, 
 		if allowedScope == types.ApproveNone || len(frame.Data) != 0 || !frameCtx.ProvesSecp256k1Signature(target) {
 			return mkReceipt(gas, ErrExecutionReverted)
 		}
+		if approveCreatesEmptySender(evm, frameCtx, target, allowedScope) {
+			if gas < params.CallNewAccountGas {
+				return mkReceipt(0, ErrOutOfGas)
+			}
+			gas -= params.CallNewAccountGas
+		}
 		if err := FrameApprove(evm.StateDB, frameCtx, allowedScope); err != nil {
 			return mkReceipt(gas, err)
 		}
@@ -819,6 +824,12 @@ func executeNonProofFrame(evm *EVM, frameCtx *FrameContext, frame *types.Frame, 
 			GasUsed: frame.GasLimits.Execution - gas,
 		}, ErrInsufficientBalance
 	}
+	if !evm.chainRules.IsAmsterdam && !value.IsZero() && evm.StateDB.Empty(target) {
+		if gas < params.CallNewAccountGas {
+			return mkReceipt(0, ErrOutOfGas)
+		}
+		gas -= params.CallNewAccountGas
+	}
 
 	// Codeless sender default code for EIP-7851 permanent delegation upgrade.
 	if frame.Mode == types.ModeSender && target == frameCtx.Sender && len(code) == 0 && bytes.HasPrefix(frame.Data, types.FrameTxSetDelegateSelector) {
@@ -831,7 +842,7 @@ func executeNonProofFrame(evm *EVM, frameCtx *FrameContext, frame *types.Frame, 
 			return mkReceipt(gas, ErrExecutionReverted)
 		}
 		if !frameCtx.ProvesSecp256k1Signature(frameCtx.Sender) {
-			return mkReceipt(gas, ErrFrameTxMissingSecp256k1Claim)
+			return mkReceipt(gas, fmt.Errorf("%w: %w", ErrExecutionReverted, ErrFrameTxMissingSecp256k1Claim))
 		}
 		// Charge unified EIP-2929 account access cost (2,600 cold / 100 warm,
 		// matching SETSELFDELEGATE) for inspecting target's code.
@@ -848,22 +859,27 @@ func executeNonProofFrame(evm *EVM, frameCtx *FrameContext, frame *types.Frame, 
 
 		// Reject self, precompiles, protocol verifiers (0x81a1), codeless
 		// addresses, and already-delegated targets (0xef0100 / 0xef0101).
+		// Every rejected SET_DELEGATE target reverts, preserving unused frame gas.
 		if delegate == frameCtx.Sender || evm.IsProtocolVerifier(delegate) || slices.Contains(precompiles, delegate) ||
 			len(delegateCode) == 0 || isDelegationCode(delegateCode) {
-			return mkReceipt(gas, ErrSelfDelegateInvalidTarget)
+			return mkReceipt(gas, fmt.Errorf("%w: %w", ErrExecutionReverted, ErrSelfDelegateInvalidTarget))
 		}
 		if _, isPre := evm.precompile(delegate); isPre {
-			return mkReceipt(gas, ErrSelfDelegateInvalidTarget)
+			return mkReceipt(gas, fmt.Errorf("%w: %w", ErrExecutionReverted, ErrSelfDelegateInvalidTarget))
 		}
 		if evm.Context.CanSetDelegation != nil {
 			if err := evm.Context.CanSetDelegation(evm.StateDB, frameCtx.Sender, delegate, true); err != nil {
-				return mkReceipt(gas, err)
+				return mkReceipt(gas, fmt.Errorf("%w: %w", ErrExecutionReverted, err))
 			}
 		}
-		if gas < params.SetSelfDelegateWriteGas {
+		writeCost := params.SetSelfDelegateWriteGas
+		if !evm.chainRules.IsAmsterdam && evm.StateDB.Empty(frameCtx.Sender) {
+			writeCost += params.CallNewAccountGas
+		}
+		if gas < writeCost {
 			return mkReceipt(0, ErrOutOfGas)
 		}
-		gas -= params.SetSelfDelegateWriteGas
+		gas -= writeCost
 		pds, ok := evm.StateDB.(PendingDelegationStateDB)
 		if !ok {
 			return mkReceipt(gas, ErrExecutionReverted)
