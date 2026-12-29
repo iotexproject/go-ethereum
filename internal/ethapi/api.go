@@ -1307,6 +1307,9 @@ func (api *BlockChainAPI) Config(ctx context.Context) (*configResponse, error) {
 			precompiles = make(map[string]common.Address)
 		)
 		for addr, c := range vm.ActivePrecompiledContracts(rules) {
+			if _, ok := vm.LookupProtocolVerifier(rules, addr); ok {
+				continue
+			}
 			precompiles[c.Name()] = addr
 		}
 		// Activation time is required. If a fork is activated at genesis the value 0 is used

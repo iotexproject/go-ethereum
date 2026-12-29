@@ -180,6 +180,9 @@ func approveCreatesEmptySender(evm *EVM, fc *FrameContext, callerAddr common.Add
 	if fc.Payer != nil || !approved {
 		return false
 	}
+	if fc.MaxCost != nil && evm.StateDB.GetBalance(callerAddr).Cmp(fc.MaxCost) < 0 {
+		return false
+	}
 	return evm.StateDB.Empty(fc.Sender)
 }
 

@@ -818,17 +818,17 @@ func executeNonProofFrame(evm *EVM, frameCtx *FrameContext, frame *types.Frame, 
 	if value == nil {
 		value = new(uint256.Int)
 	}
-	if !evm.chainRules.IsAmsterdam && !value.IsZero() && evm.StateDB.Empty(target) {
-		if gas < params.CallNewAccountGas {
-			return mkReceipt(0, ErrOutOfGas)
-		}
-		gas -= params.CallNewAccountGas
-	}
 	if !value.IsZero() && evm.StateDB.GetBalance(caller).Cmp(value) < 0 {
 		return types.FrameReceipt{
 			Status:  FrameStatusFailed,
 			GasUsed: frame.GasLimits.Execution - gas,
 		}, ErrInsufficientBalance
+	}
+	if !evm.chainRules.IsAmsterdam && !value.IsZero() && evm.StateDB.Empty(target) {
+		if gas < params.CallNewAccountGas {
+			return mkReceipt(0, ErrOutOfGas)
+		}
+		gas -= params.CallNewAccountGas
 	}
 
 	// Codeless sender default code for EIP-7851 permanent delegation upgrade.
@@ -872,10 +872,14 @@ func executeNonProofFrame(evm *EVM, frameCtx *FrameContext, frame *types.Frame, 
 				return mkReceipt(gas, fmt.Errorf("%w: %w", ErrExecutionReverted, err))
 			}
 		}
-		if gas < params.SetSelfDelegateWriteGas {
+		writeCost := params.SetSelfDelegateWriteGas
+		if !evm.chainRules.IsAmsterdam && evm.StateDB.Empty(frameCtx.Sender) {
+			writeCost += params.CallNewAccountGas
+		}
+		if gas < writeCost {
 			return mkReceipt(0, ErrOutOfGas)
 		}
-		gas -= params.SetSelfDelegateWriteGas
+		gas -= writeCost
 		pds, ok := evm.StateDB.(PendingDelegationStateDB)
 		if !ok {
 			return mkReceipt(gas, ErrExecutionReverted)
