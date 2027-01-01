@@ -948,6 +948,11 @@ func opSelfdestruct6780(pc *uint64, evm *EVM, scope *ScopeContext) ([]byte, erro
 		beneficiary = common.Address(top.Bytes20())
 		newContract = evm.StateDB.IsNewContract(this)
 	)
+	// EIP-8141: in a frame transaction, SELFDESTRUCT does not delete or reset
+	// tx.sender even if it was created in the same transaction.
+	if fc := evm.TxContext.FrameContext; fc != nil && this == fc.Sender {
+		newContract = false
+	}
 	// Contract is new and will actually be deleted.
 	if newContract {
 		if this != beneficiary { // Skip no-op transfer when self-destructing to self.
